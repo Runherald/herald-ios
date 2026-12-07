@@ -2,6 +2,12 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## Unreleased
+
+### Added
+
+- Install attribution to Adivo. New `HeraldConfiguration.adivoKey` and `adivoURL`: when both are set, the SDK posts a fresh AdServices token (`AAAttribution.attributionToken()`) to `{adivoURL}/v1/attribution` once per install, off the main thread, with the device id, platform, app version and `trackingConsent` (App Tracking Transparency authorized; read, never requested). No token, no request. 2xx settles it, a 4xx other than 429 gives up, anything else retries at the next launch for 7 days. The first `identify` after it with a user id it didn't carry re-sends it once with `userId`. `setAdTrackingConsent(_:)` can withhold consent. Not set: nothing is sent and AdServices is never called. The SDK still never reads the IDFA.
+
 ## 0.7.0
 
 ### Added

@@ -1,0 +1,17 @@
+{
+  "ios": {
+    "deviceId": "7d2e3b0f-4c5e-4f60-9b8c-0d1e2f3a4b5c",
+    "platform": "ios",
+    "appleAdServicesToken": "eyJ0ZXN0IjoiYWRzZXJ2aWNlcy10b2tlbiJ9",
+    "trackingConsent": false,
+    "appVersion": "4.2.0"
+  },
+  "android": {
+    "deviceId": "7d2e3b0f-4c5e-4f60-9b8c-0d1e2f3a4b5c",
+    "userId": "user_123",
+    "platform": "android",
+    "installReferrer": "utm_source=google&utm_medium=cpc&gclid=TeSter-123",
+    "trackingConsent": false,
+    "appVersion": "4.2.0"
+  }
+}
