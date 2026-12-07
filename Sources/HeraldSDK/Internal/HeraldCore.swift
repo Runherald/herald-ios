@@ -1356,6 +1356,12 @@ actor HeraldCore {
     }
 
     private func postAttribution(key: String, url: URL, resend: Bool) async {
+        guard state.enabled else { return }
+        // No token still starts the 7-day window, so a simulator or non-Apple-Ads install stops asking.
+        if state.attributionFirstAttemptAt == nil {
+            state.attributionFirstAttemptAt = now()
+            persist()
+        }
         guard let token = await attributionToken() else { return }
         let appVersion = Validation.truncated(await deviceInfo.current().appVersion, 32) // Adivo caps appVersion at 32
         guard state.enabled else { return }
@@ -1368,10 +1374,6 @@ actor HeraldCore {
             "appVersion": .string(appVersion),
         ]
         if let userId { body["userId"] = .string(userId) }
-        if state.attributionFirstAttemptAt == nil {
-            state.attributionFirstAttemptAt = now()
-            persist()
-        }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
