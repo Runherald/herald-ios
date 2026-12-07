@@ -12,7 +12,7 @@ import UIKit
 ///
 /// Install it once after `Herald.configure`: `Herald.useDefaultInAppUI(theme: theme)`.
 @MainActor
-public final class HeraldInAppPresenter: InAppMessagePresenter {
+public final class HeraldInAppPresenter: InAppMessagePresenter, InAppMessageDismissing {
     /// Draws one message. Return nil to use Herald's default view for that message.
     public typealias ViewProvider = @MainActor (InAppMessage, InAppMessageActions) -> AnyView?
 
@@ -45,6 +45,11 @@ public final class HeraldInAppPresenter: InAppMessagePresenter {
             }
         )
         return true
+    }
+
+    /// Takes the message down at once, without logging (Herald asks on sign-out or a user switch).
+    package func dismissCurrent() {
+        current?.remove()
     }
 
     static func activeScene() -> UIWindowScene? {
@@ -129,7 +134,7 @@ final class OverlaySession {
     }
 
     /// Safe to call more than once; reports the close exactly once.
-    private func remove() {
+    func remove() {
         guard let onRemoved else { return }
         self.onRemoved = nil
         if let disconnectObserver { NotificationCenter.default.removeObserver(disconnectObserver) }

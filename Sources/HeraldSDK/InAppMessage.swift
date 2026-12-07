@@ -301,6 +301,11 @@ public protocol InAppMessagePresenter: AnyObject {
     func present(_ message: InAppMessage, onClose: @escaping @MainActor @Sendable () -> Void) -> Bool
 }
 
+/// A presenter Herald can ask to take its message down without logging (sign-out or user switch). HeraldUI's adopts it.
+package protocol InAppMessageDismissing: AnyObject {
+    @MainActor func dismissCurrent()
+}
+
 // MARK: - Decoding
 
 extension InAppMessage: Decodable {

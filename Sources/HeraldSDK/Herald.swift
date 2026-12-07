@@ -16,7 +16,7 @@ import UserNotifications
 public final class Herald: Sendable {
     public static let shared = Herald()
     public static let sdkVersion = "0.7.0"
-    /// Calls kept before `configure` runs (and while the core is busy); newer calls are dropped beyond it.
+    /// Calls kept before `configure` runs; newer ones are dropped. After it, every call waits for the core (as on Android).
     static let maxBufferedCalls = 1_000
 
     /// The current user's content cards.
@@ -32,6 +32,7 @@ public final class Herald: Sendable {
     private let commands: AsyncStream<Command>.Continuation
     private let stream: AsyncStream<Command>
     private let configured = OSAllocatedUnfairLock(initialState: false)
+    private let callsBeforeConfigure = OSAllocatedUnfairLock(initialState: 0)
     /// The SDK's on/off state as of the latest accepted `setEnabled` / `wipeData` call (commands apply in
     /// order, so that is where the SDK ends up), else as loaded by the core; nil until either happens.
     private let enabledState = OSAllocatedUnfairLock<Bool?>(initialState: nil)
@@ -47,7 +48,7 @@ public final class Herald: Sendable {
         contentCards = ContentCardStore()
         banners = BannerStore()
         bridge = MainActorBridge(store: contentCards, banners: banners)
-        (stream, commands) = AsyncStream.makeStream(of: Command.self, bufferingPolicy: .bufferingOldest(Self.maxBufferedCalls))
+        (stream, commands) = AsyncStream.makeStream(of: Command.self)
     }
 
     // MARK: - Setup
@@ -109,10 +110,14 @@ public final class Herald: Sendable {
     /// Returns false when the call was dropped.
     @discardableResult
     func send(_ command: @escaping Command) -> Bool {
-        if case .dropped = commands.yield(command) {
-            Log.warning("Herald call dropped: more than \(Self.maxBufferedCalls) calls are waiting (is Herald.configure called?)")
+        if !configured.withLock({ $0 }), callsBeforeConfigure.withLock({ count -> Bool in
+            count += 1
+            return count > Self.maxBufferedCalls
+        }) {
+            Log.warning("Herald call dropped: more than \(Self.maxBufferedCalls) calls before Herald.configure")
             return false
         }
+        commands.yield(command)
         return true
     }
 
@@ -640,6 +645,10 @@ final class MainActorBridge: CoreOutput {
             return nil
         }
         return choice
+    }
+
+    func dismissCurrent() {
+        (presenter as? InAppMessageDismissing)?.dismissCurrent()
     }
 }
 
