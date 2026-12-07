@@ -1357,7 +1357,7 @@ actor HeraldCore {
 
     private func postAttribution(key: String, url: URL, resend: Bool) async {
         guard let token = await attributionToken() else { return }
-        let appVersion = await deviceInfo.current().appVersion
+        let appVersion = Validation.truncated(await deviceInfo.current().appVersion, 32) // Adivo caps appVersion at 32
         guard state.enabled else { return }
         let deviceId = state.deviceId
         let userId = state.userId
