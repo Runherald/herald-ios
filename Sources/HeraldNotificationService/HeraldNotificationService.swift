@@ -131,8 +131,8 @@ public enum HeraldRichPush {
         return url
     }
 
-    /// Streams the video to a file, giving up as soon as the response is not a 2xx `video/mp4` or
-    /// `video/quicktime`, its Content-Length is over `maxVideoBytes`, or the bytes received pass it.
+    /// Downloads the video to a file (as `downloadAttachment` does images); nil unless the response is a 2xx
+    /// `video/mp4` or `video/quicktime` of at most `maxVideoBytes` (Content-Length and the bytes received).
     static func downloadVideo(from url: URL, timeout: TimeInterval, session: URLSession) async -> UNNotificationAttachment? {
         guard timeout > 0 else { return nil }
         var mutableRequest = URLRequest(url: url)
@@ -140,44 +140,20 @@ public enum HeraldRichPush {
         let request = mutableRequest
         let fileManager = FileManager.default
         let dir = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var downloaded: URL?
+        defer { if let downloaded { try? fileManager.removeItem(at: downloaded) } }
         do {
-            let type = try await withTimeout(timeout) { () -> UTType? in
-                let (bytes, response) = try await session.bytes(for: request)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                    http.expectedContentLength <= Int64(maxVideoBytes), let type = movieType(mimeType: http.mimeType)
-                else {
-                    bytes.task.cancel()
-                    return nil
-                }
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let target = dir.appendingPathComponent("video.\(type.preferredFilenameExtension ?? "mp4")")
-                guard FileManager.default.createFile(atPath: target.path, contents: nil) else { return nil }
-                let handle = try FileHandle(forWritingTo: target)
-                defer { try? handle.close() }
-                var buffer = Data()
-                var total = 0
-                for try await byte in bytes {
-                    buffer.append(byte)
-                    if buffer.count >= 64 * 1024 {
-                        total += buffer.count
-                        guard total <= maxVideoBytes else {
-                            bytes.task.cancel()
-                            return nil
-                        }
-                        try handle.write(contentsOf: buffer)
-                        buffer.removeAll(keepingCapacity: true)
-                    }
-                }
-                total += buffer.count
-                guard total > 0, total <= maxVideoBytes else { return nil }
-                try handle.write(contentsOf: buffer)
-                return type
-            }
-            guard let type else {
-                try? fileManager.removeItem(at: dir)
-                return nil
-            }
+            let (file, response) = try await withTimeout(timeout) { try await session.download(for: request) }
+            downloaded = file
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                size > 0, size <= maxVideoBytes, http.expectedContentLength <= Int64(maxVideoBytes),
+                let type = movieType(mimeType: http.mimeType)
+            else { return nil }
+            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
             let target = dir.appendingPathComponent("video.\(type.preferredFilenameExtension ?? "mp4")")
+            try fileManager.moveItem(at: file, to: target)
+            downloaded = nil
             // The system moves the file into its own store on success.
             return try UNNotificationAttachment(
                 identifier: "herald-video", url: target, options: [UNNotificationAttachmentOptionsTypeHintKey: type.identifier]
