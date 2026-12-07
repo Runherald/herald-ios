@@ -114,7 +114,7 @@ public final class Herald: Sendable {
             count += 1
             return count > Self.maxBufferedCalls
         }) {
-            Log.warning("Herald call dropped: more than \(Self.maxBufferedCalls) calls before Herald.configure")
+            Log.warning("Herald call dropped: more than \(Self.maxBufferedCalls) calls are waiting (is Herald.configure called?)")
             return false
         }
         commands.yield(command)
