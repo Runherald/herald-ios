@@ -9,11 +9,11 @@ The Herald iOS SDK connects an iOS app to Herald. It identifies users, records e
 
 ## Install
 
-In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/ender1311/herald-ios` and add `HeraldSDK` and `HeraldUI` to your app target. In a `Package.swift` manifest:
+In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/Runherald/herald-ios` and add `HeraldSDK` and `HeraldUI` to your app target. In a `Package.swift` manifest:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ender1311/herald-ios", from: "0.7.0"),
+    .package(url: "https://github.com/Runherald/herald-ios", from: "0.7.0"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
