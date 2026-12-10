@@ -46,6 +46,10 @@ actor HeraldCore {
     private let registerForPush: @Sendable () async -> Void
     /// Set when `configuration.crashReports` is on.
     private let crashReports: CrashReports?
+    /// A fresh AdServices attribution token, or nil; only called with `adivoKey` set.
+    private let attributionToken: @Sendable () async -> String?
+    /// ATT status is authorized (read, never requested).
+    private let trackingAuthorized: @Sendable () -> Bool
     /// `state.heraldId`, readable from any thread for `Herald.heraldId`.
     nonisolated let heraldIdMirror: OSAllocatedUnfairLock<String?>
     /// The synced experiences, readable from any thread for `Herald.experience(_:)`.
@@ -113,8 +117,12 @@ actor HeraldCore {
         queueCap: Int = EventQueue.defaultCap,
         heraldIdMirror: OSAllocatedUnfairLock<String?> = OSAllocatedUnfairLock(initialState: nil),
         remoteVersion: OSAllocatedUnfairLock<String?> = OSAllocatedUnfairLock(initialState: nil),
-        experiencesMirror: OSAllocatedUnfairLock<[String: ExperienceVariant]> = OSAllocatedUnfairLock(initialState: [:])
+        experiencesMirror: OSAllocatedUnfairLock<[String: ExperienceVariant]> = OSAllocatedUnfairLock(initialState: [:]),
+        attributionToken: @escaping @Sendable () async -> String? = Attribution.token,
+        trackingAuthorized: @escaping @Sendable () -> Bool = Attribution.trackingAuthorized
     ) {
+        self.attributionToken = attributionToken
+        self.trackingAuthorized = trackingAuthorized
         self.heraldIdMirror = heraldIdMirror
         self.experiencesMirror = experiencesMirror
         self.bundleId = bundleId
@@ -155,6 +163,7 @@ actor HeraldCore {
     /// Publishes the cached cards once the store is listening.
     func start() async {
         if configFetchedAt == nil { fetchConfig() }  // one launch fetch, even if a foreground came first
+        sendAttribution()
         let visible = visibleCards()
         scheduleExpiryRefresh(visible)
         await output.cardsChanged(visible)
@@ -255,6 +264,7 @@ actor HeraldCore {
             scheduleSync(thenFire: nil)
         }
         if previous != userId { resendPushToken() }
+        sendAttribution()  // the one re-send with the user id, when attribution went out without it
     }
 
     func setUserToken(_ token: String?) {
@@ -1307,6 +1317,92 @@ actor HeraldCore {
 
     func clearConsent() {
         state.consent = nil
+        persist()
+    }
+
+    // MARK: - Install attribution (Adivo)
+
+    static let attributionSent = "sent"
+    static let attributionGaveUp = "gave_up"
+    static let attributionWindow: TimeInterval = 7 * 86_400
+    private var attributionInFlight = false
+
+    func setAdTrackingConsent(_ consent: Bool) {
+        state.adTrackingConsent = consent
+        persist()
+    }
+
+    /// With `adivoKey` and `adivoURL`: posts a fresh AdServices token to Adivo once, then once more with the user id
+    /// when a user not in the accepted request is identified. No token, no request. 2xx settles it, a 4xx (not 429)
+    /// gives up, anything else retries at the next launch for 7 days from the first request. Same rules as Android.
+    func sendAttribution() {
+        guard let key = configuration.adivoKey, !key.isEmpty else { return }
+        guard let base = configuration.adivoURL else {
+            return Log.warning("adivoKey is set without adivoURL; install attribution is off")
+        }
+        guard state.enabled, remoteCollects, !attributionInFlight else { return }
+        let resend: Bool
+        switch state.attributionStatus {
+        case nil:
+            resend = false
+        case Self.attributionSent:
+            guard !state.attributionResent, let userId = state.userId, userId != state.attributionUserId else { return }
+            resend = true
+        default:
+            return
+        }
+        if !resend, let first = state.attributionFirstAttemptAt, now().timeIntervalSince(first) > Self.attributionWindow {
+            state.attributionStatus = Self.attributionGaveUp
+            return persist()
+        }
+        attributionInFlight = true
+        spawn { core in
+            await core.postAttribution(key: key, url: base.appendingPathComponent("v1/attribution"), resend: resend)
+            core.attributionInFlight = false
+            // Identified while the first request was in flight: the re-send goes now.
+            if !resend, core.state.attributionStatus == Self.attributionSent { core.sendAttribution() }
+        }
+    }
+
+    private func postAttribution(key: String, url: URL, resend: Bool) async {
+        guard state.enabled else { return }
+        // No token still starts the 7-day window, so a simulator or non-Apple-Ads install stops asking.
+        if state.attributionFirstAttemptAt == nil {
+            state.attributionFirstAttemptAt = now()
+            persist()
+        }
+        guard let token = await attributionToken() else { return }
+        let appVersion = Validation.truncated(await deviceInfo.current().appVersion, 32) // Adivo caps appVersion at 32
+        guard state.enabled else { return }
+        let deviceId = state.deviceId
+        let userId = state.userId
+        var body: [String: HeraldValue] = [
+            "deviceId": .string(deviceId), "platform": "ios", "appleAdServicesToken": .string(token),
+            // ATT decides; the app's setAdTrackingConsent(false) can only withhold it.
+            "trackingConsent": .bool(state.adTrackingConsent != false && trackingAuthorized()),
+            "appVersion": .string(appVersion),
+        ]
+        if let userId { body["userId"] = .string(userId) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try? JSONEncoder().encode(HeraldValue.object(body))
+        let status: Int
+        do {
+            status = try await transport.send(request).1.statusCode
+        } catch {
+            return Log.info("Install attribution not sent (\(error.localizedDescription)); will retry next launch")
+        }
+        guard state.deviceId == deviceId, (200..<500).contains(status), status != 429 else { return }
+        let accepted = (200..<300).contains(status)
+        if !accepted { Log.warning("Adivo refused the install attribution (\(status)); not retrying") }
+        if resend {
+            state.attributionResent = true
+        } else {
+            state.attributionStatus = accepted ? Self.attributionSent : Self.attributionGaveUp
+            state.attributionUserId = userId
+        }
         persist()
     }
 

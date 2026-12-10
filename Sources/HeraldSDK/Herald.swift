@@ -325,6 +325,13 @@ public final class Herald: Sendable {
         send { core in core.clearConsent() }
     }
 
+    /// Lets your app withhold ad tracking consent from install attribution (`adivoKey`). On iOS `trackingConsent`
+    /// is true only when App Tracking Transparency is authorized (the SDK reads it, never asks) and you haven't
+    /// passed false. Persisted. The SDK never reads the IDFA.
+    public func setAdTrackingConsent(_ consent: Bool) {
+        send { core in core.setAdTrackingConsent(consent) }
+    }
+
     // MARK: - Push
 
     /// Asks for notification permission and, when granted, registers with APNs. Records the push

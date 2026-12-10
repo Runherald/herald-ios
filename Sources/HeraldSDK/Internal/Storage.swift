@@ -60,6 +60,16 @@ struct PersistedState: Codable, Equatable {
     var consent: ConsentRecord?
     /// The current user's (or guest device's) experiences from the last sync that carried them.
     var experiences: [String: ExperienceVariant] = [:]
+    /// Install attribution to Adivo: `sent` or `gave_up` once settled; nil while it may still be sent.
+    var attributionStatus: String?
+    /// The first attribution request; after 7 days without a 2xx it gives up.
+    var attributionFirstAttemptAt: Date?
+    /// The user id the accepted attribution carried; nil when it carried none.
+    var attributionUserId: String?
+    /// The one re-send with a user id is settled (accepted or refused).
+    var attributionResent = false
+    /// The app's `setAdTrackingConsent`; nil until it calls it.
+    var adTrackingConsent: Bool?
 
     init(deviceId: String) {
         self.deviceId = deviceId
@@ -70,6 +80,7 @@ struct PersistedState: Codable, Equatable {
         case pendingMessageIds, dismissedCardIds, messagesETag, pushToken, deferredPushSubscription, recentPushOpens
         case impressedCardIds, userTokenRequired, liveActivityToken, heraldId, appVersion, appBuild, sessionIndex, lastSessionId
         case inBackground, consent, experiences
+        case attributionStatus, attributionFirstAttemptAt, attributionUserId, attributionResent, adTrackingConsent
     }
 
     /// Every field but the device id is optional, so state written by an older SDK version still loads.
@@ -101,6 +112,11 @@ struct PersistedState: Codable, Equatable {
         inBackground = c.lenient(Bool.self, .inBackground) ?? false
         consent = c.lenient(ConsentRecord.self, .consent)
         experiences = c.lenient([String: ExperienceVariant].self, .experiences) ?? [:]
+        attributionStatus = c.lenient(String.self, .attributionStatus)
+        attributionFirstAttemptAt = c.lenient(Date.self, .attributionFirstAttemptAt)
+        attributionUserId = c.lenient(String.self, .attributionUserId)
+        attributionResent = c.lenient(Bool.self, .attributionResent) ?? false
+        adTrackingConsent = c.lenient(Bool.self, .adTrackingConsent)
     }
 }
 

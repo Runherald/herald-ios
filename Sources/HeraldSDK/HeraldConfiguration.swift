@@ -77,6 +77,11 @@ public struct HeraldConfiguration: Sendable {
     /// Records a push your app sent itself (not from Herald) as `$external_push` when it is tapped, so Herald's
     /// push limit counts it. Silent pushes and local notifications are never recorded.
     public var trackExternalPushes: Bool = true
+    /// Your Adivo publishable key (`ak_pub_…`). With `adivoURL`, the SDK reports this install's Apple Ads
+    /// attribution token to Adivo once. Nil: nothing is sent and AdServices is never called.
+    public var adivoKey: String?
+    /// Your Adivo API base URL; required with `adivoKey`.
+    public var adivoURL: URL?
 
     public init(appKey: String, endpoint: URL) {
         self.appKey = appKey

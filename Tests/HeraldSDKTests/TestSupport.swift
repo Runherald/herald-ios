@@ -54,6 +54,7 @@ final class FakeTransport: HeraldTransport {
         var diagnosticsResponses: [Result<FakeResponse, URLError>] = []
         var configResponses: [Result<FakeResponse, URLError>] = []
         var preferenceResponses: [FakeResponse] = []
+        var attributionResponses: [Result<FakeResponse, URLError>] = []
         var batchDelayNanoseconds: UInt64 = 0
     }
 
@@ -75,6 +76,9 @@ final class FakeTransport: HeraldTransport {
     var diagnosticsRequests: [URLRequest] { requests.filter { $0.url?.path.hasSuffix("/sdk/diagnostics") == true } }
     func enqueueDiagnostics(_ response: FakeResponse) { state.withLock { $0.diagnosticsResponses.append(.success(response)) } }
     func enqueueDiagnosticsError(_ error: URLError) { state.withLock { $0.diagnosticsResponses.append(.failure(error)) } }
+    var attributionRequests: [URLRequest] { requests.filter { $0.url?.path.hasSuffix("/v1/attribution") == true } }
+    /// `POST {adivoURL}/v1/attribution`; 201 when nothing is queued.
+    func enqueueAttribution(_ response: Result<FakeResponse, URLError>) { state.withLock { $0.attributionResponses.append(response) } }
 
     func batchBodies() throws -> [HeraldValue] {
         try batchRequests.map { try JSONDecoder().decode(HeraldValue.self, from: XCTUnwrap($0.httpBody)) }
@@ -85,8 +89,12 @@ final class FakeTransport: HeraldTransport {
         let isDiagnostics = request.url?.path.hasSuffix("/sdk/diagnostics") == true
         let isConfig = request.url?.path.hasSuffix("/sdk/config") == true
         let isPreferences = request.url?.path.hasSuffix("/sdk/preferences") == true
+        let isAttribution = request.url?.path.hasSuffix("/v1/attribution") == true
         let result: Result<FakeResponse, URLError> = state.withLock { s in
             s.requests.append(request)
+            if isAttribution {
+                return s.attributionResponses.isEmpty ? .success(FakeResponse(status: 201)) : s.attributionResponses.removeFirst()
+            }
             if isPreferences {
                 return .success(s.preferenceResponses.isEmpty ? FakeResponse(status: 200, body: Data(#"{"data":{}}"#.utf8)) : s.preferenceResponses.removeFirst())
             }
@@ -202,6 +210,9 @@ struct CoreHarness {
     let ids = SequentialIds()
     /// Stands in for `UIApplication.registerForRemoteNotifications`.
     var registerForPush: @Sendable () async -> Void = {}
+    /// Stand-ins for AdServices and App Tracking Transparency.
+    var attributionToken: @Sendable () async -> String? = { nil }
+    var trackingAuthorized: @Sendable () -> Bool = { false }
 
     init(directory: URL = tempDirectory()) {
         self.directory = directory
@@ -221,7 +232,8 @@ struct CoreHarness {
             configuration: configuration, storage: Storage(directory: directory), transport: transport,
             deviceInfo: deviceInfo, output: output,
             now: { clock.now }, random: { 1 }, makeId: { ids.next() }, bundleId: "com.lumen.app",
-            registerForPush: registerForPush, queueCap: queueCap
+            registerForPush: registerForPush, queueCap: queueCap,
+            attributionToken: attributionToken, trackingAuthorized: trackingAuthorized
         )
     }
 }
