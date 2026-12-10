@@ -76,4 +76,27 @@ final class CallBufferTests: XCTestCase {
         let order = ran.withLock { $0 }
         XCTAssertEqual(order, Array(0..<Herald.maxBufferedCalls))
     }
+
+    // Audit K1-11: after configure the cap no longer applies, even while the core is still starting (here: device
+    // info that takes a while), so a burst of 1,500 calls is applied in full.
+    func testCallsAfterConfigureAreNeverDropped() async throws {
+        let herald = Herald()
+        let ran = OSAllocatedUnfairLock(initialState: 0)
+        let directory = tempDirectory()
+        var configuration = HeraldConfiguration(appKey: "pk_live", endpoint: URL(string: "https://h.example.com")!)
+        configuration.flushInterval = 3600
+        herald.start(configuration, storage: { Storage(directory: directory) }, transport: FakeTransport(), deviceInfo: SlowDeviceInfo())
+        let sent = (0..<1_500).filter { _ in herald.send { _ in ran.withLock { $0 += 1 } } }.count
+        XCTAssertEqual(sent, 1_500)
+        for _ in 0..<500 where ran.withLock({ $0 }) < 1_500 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(ran.withLock { $0 }, 1_500)
+    }
+}
+
+/// `FixtureDeviceInfo` that answers after 200 ms, so the core's start keeps it from draining calls meanwhile.
+struct SlowDeviceInfo: DeviceInfoProvider {
+    func current() async -> DeviceInfo {
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        return await FixtureDeviceInfo().current()
+    }
 }

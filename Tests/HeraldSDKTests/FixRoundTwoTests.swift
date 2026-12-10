@@ -18,6 +18,7 @@ final class PausingOutput: CoreOutput {
 
     func cardsChanged(_ cards: [ContentCard]) async {}
     func bannersChanged(_ banners: [Banner]) async {}
+    func dismissCurrent() async {}
 
     func offer(_ message: InAppMessage, onClose: @escaping @MainActor @Sendable () -> Void) async -> InAppMessageDisplayChoice? {
         await withCheckedContinuation { continuation in waiting.withLock { $0 = continuation } }

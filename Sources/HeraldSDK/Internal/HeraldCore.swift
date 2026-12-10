@@ -9,6 +9,8 @@ protocol CoreOutput: Sendable {
     /// or the presenter could not show it.
     func offer(_ message: InAppMessage, onClose: @escaping @MainActor @Sendable () -> Void) async
         -> InAppMessageDisplayChoice?
+    /// Takes the message on screen down without logging (sign-out or user switch).
+    func dismissCurrent() async
 }
 
 /// All SDK state lives here. Public calls reach it in order through `Herald`'s command stream and are
@@ -303,6 +305,11 @@ actor HeraldCore {
         state.experiences = [:]
         experiencesMirror.withLock { $0 = [:] }
         publishCards()
+        // The previous person's message must not stay up for the next one (as on Android); nothing is logged.
+        if let showingId {
+            releaseSlot(showingId)
+            spawn { core in await core.output.dismissCurrent() }
+        }
     }
 
     // MARK: - Events
@@ -651,14 +658,13 @@ actor HeraldCore {
         let choice = await output.offer(message) { [weak self] in
             Task { await self?.messageClosed(id: messageId) }
         }
-        // wipeData() (or anything else that freed the slot) may have run while the main actor decided.
-        // A reset or identify does not make the hand-off stale: history goes under the user captured at
-        // hand-off.
+        // wipeData(), a reset or a user switch may have freed the slot while the main actor decided. A first
+        // identify does not: history goes under the user captured at hand-off.
         let stillOnScreen = showingId == messageId
         switch choice {
         case .display:
-            // On screen now; the slot stays taken until onClose.
-            guard stillOnScreen else { return }
+            // On screen now; the slot stays taken until onClose. Freed meanwhile: it isn't this person's any more.
+            guard stillOnScreen else { return await output.dismissCurrent() }
             let date = now()
             engine.recordDisplay(message, now: date)
             state.lastShown[user, default: [:]][messageId] = date
@@ -1048,6 +1054,7 @@ actor HeraldCore {
             let ids = Set(sent.map(\.id))
             let outcome: BatchOutcome
             var responseBody = Data()
+            let deviceId = state.deviceId
             do {
                 let (data, response) = try await transport.send(request)
                 responseBody = data
@@ -1059,6 +1066,8 @@ actor HeraldCore {
                 Log.info("Batch send failed: \(error.localizedDescription)")
                 outcome = .retry(delay: Backoff.delay(attempt: failureCount + 1, random: random()))
             }
+            // wipeData() ran while the batch was in flight: the answer belongs to the deleted device.
+            guard state.deviceId == deviceId else { return }
 
             switch outcome {
             case .accepted:
@@ -1354,6 +1363,7 @@ actor HeraldCore {
 
     private func performSync() async {
         let userId = state.userId
+        let deviceId = state.deviceId
         var query = [URLQueryItem(name: "deviceId", value: state.deviceId)]
         if let userId { query.append(URLQueryItem(name: "userId", value: userId)) }
         var request = makeRequest(path: "api/v1/sdk/messages", userId: userId, query: query)
@@ -1363,8 +1373,9 @@ actor HeraldCore {
 
         do {
             let (data, response) = try await transport.send(request)
-            // The user may have changed while the request was in flight: that response is not theirs.
-            guard state.userId == userId else { return }
+            // The user or device may have changed (identify, reset, wipeData) or the SDK was turned off while the
+            // request was in flight: that response is not theirs.
+            guard state.userId == userId, state.deviceId == deviceId, state.enabled else { return }
             if response.statusCode == 304 || (200..<300).contains(response.statusCode) { lastSyncAt = now() }
             switch response.statusCode {
             case 304:
