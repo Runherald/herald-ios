@@ -1,6 +1,6 @@
 # Herald iOS SDK
 
-The Herald iOS SDK connects an iOS app to Herald. It identifies users, records events and attributes, registers the device for push through APNs, and shows content cards and in-app messages. `HeraldSDK` holds the core calls, `HeraldUI` adds the default SwiftUI views, `HeraldNotificationService` adds images, videos and action buttons to push notifications from a Notification Service Extension, and `HeraldPushStory` shows push stories from a Notification Content Extension.
+The Herald iOS SDK connects an iOS app to [Herald](https://runherald.com). It identifies users, records events and attributes, registers the device for push through APNs, and shows content cards and in-app messages. `HeraldSDK` holds the core calls, `HeraldUI` adds the default SwiftUI views, `HeraldNotificationService` adds images, videos and action buttons to push notifications from a Notification Service Extension, and `HeraldPushStory` shows push stories from a Notification Content Extension.
 
 ## Requirements
 
