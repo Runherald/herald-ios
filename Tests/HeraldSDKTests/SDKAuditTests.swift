@@ -38,68 +38,37 @@ final class SDKAuditTests: XCTestCase {
         XCTAssertTrue(harness.transport.batchRequests.isEmpty)
     }
 
-    /// IOS-2: after the session times out in the background, a push token or geofence event starts no session and no sync.
-    func testBackgroundActivityStartsNoSession() async throws {
+    /// IOS-2: a background wake (push token, Live Activity token, push dismissal, geofence crossing) after the session
+    /// timed out starts no session and no message sync.
+    func testBackgroundNatureEventsStartNoSession() async throws {
         let harness = CoreHarness()
         let core = harness.makeCore()
-        await core.appDidBecomeActive()
+        await core.track("a", properties: [:], schemaVersion: nil)
         await core.drain()
-        await core.appDidEnterBackground().value
         let syncs = harness.transport.messageRequests.count
         harness.clock.advance(3600)
+        await core.endSessionForTesting()
         await core.setPushToken(hex: "abcd")
-        await core.track("$geofence_enter", properties: [:], schemaVersion: nil)
+        await core.setLiveActivityToken(hex: "0a1b")
+        await core.pushResponse(messageId: "m1", decisionId: "d1", action: "dismiss", buttonId: nil)
+        await core.track("$geofence_enter", properties: ["geofence_id": "g1"], schemaVersion: nil)
         await core.drain()
         await core.flushNow()
-        let sent = try events(harness)
-        let late = sent.drop { $0["type"] != "session_end" }
-        XCTAssertEqual(late.compactMap { $0["type"]?.stringValue }, ["session_end", "push_token", "track"])
-        XCTAssertNil(late.last?["sessionId"])
-        XCTAssertEqual(harness.transport.messageRequests.count, syncs, "no message sync for background activity")
+        let late = try events(harness).drop { $0["type"] != "session_end" }.dropFirst()
+        XCTAssertEqual(late.compactMap { $0["type"]?.stringValue }, ["push_token", "push_token", "interaction", "track"])
+        XCTAssertTrue(late.allSatisfy { $0["sessionId"] == nil })
+        XCTAssertEqual(harness.transport.messageRequests.count, syncs, "no message sync")
         let session = await core.state.session
         XCTAssertNil(session)
-
-        // Back in the foreground, the next activity starts a session as usual.
-        await core.appDidBecomeActive()
-        await core.drain()
-        let started = await core.state.session
-        XCTAssertNotNil(started)
     }
 
-    /// IOS-2: an unexpired session continues in the background.
-    func testBackgroundActivityContinuesAnUnexpiredSession() async throws {
+    /// IOS-2: an ordinary call before didBecomeActive (identify in didFinishLaunching) still starts a session.
+    func testOrdinaryActivityBeforeActivationStartsASession() async throws {
         let harness = CoreHarness()
         let core = harness.makeCore()
-        await core.appDidBecomeActive()
-        let id = await core.state.session?.id
-        await core.appDidEnterBackground().value
-        harness.clock.advance(60)
-        await core.track("late", properties: [:], schemaVersion: nil)
-        let session = await core.state.session?.id
-        XCTAssertEqual(session, id)
-    }
-
-    /// Review of #379: a launch in the background (after a kill or a crash) records without starting a session; a
-    /// foreground cold launch still starts one before didBecomeActive, whatever the last run left in `inBackground`.
-    func testBackgroundLaunchStartsNoSession() async throws {
-        let harness = CoreHarness()
-        let first = harness.makeCore()
-        await first.track("a", properties: [:], schemaVersion: nil)  // the last run ended in the foreground (a crash)
-        await first.drain()
-        harness.clock.advance(3600)
-        let relaunched = harness.makeCore(launchedInBackground: true)
-        await relaunched.track("$geofence_enter", properties: [:], schemaVersion: nil)
-        await relaunched.drain()
-        await relaunched.flushNow()
-        XCTAssertEqual(try events(harness).compactMap { $0["type"]?.stringValue }, ["session_start", "track", "session_end", "track"])
-        XCTAssertEqual(harness.transport.messageRequests.count, 1, "only the first launch's session synced")
-
-        _ = await relaunched.appDidEnterBackground()  // persists inBackground
-        harness.clock.advance(3600)
-        let opened = harness.makeCore()  // opened from the icon
-        await opened.identify(userId: "u1", traits: [:])
-        let session = await opened.state.session
-        XCTAssertNotNil(session, "a foreground cold launch starts a session before didBecomeActive")
+        await core.identify(userId: "u1", traits: [:])
+        let session = await core.state.session
+        XCTAssertNotNil(session)
     }
 
     /// IOS-3: state.json exists but can't be read (before the first unlock): no new device, nothing persisted or sent.

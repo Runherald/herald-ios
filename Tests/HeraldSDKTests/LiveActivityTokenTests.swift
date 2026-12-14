@@ -17,7 +17,8 @@ final class LiveActivityTokenTests: XCTestCase {
         await core.flushNow()
         let event = try XCTUnwrap(liveActivityTokens(harness).first)
         XCTAssertEqual(
-            Set(event.keys), ["id", "type", "timestamp", "sessionId", "platform", "token", "environment", "bundleId"])
+            Set(event.keys), ["id", "type", "timestamp", "platform", "token", "environment", "bundleId"],
+            "a token starts no session (SDK audit IOS-2), so this first event has no sessionId")
         XCTAssertEqual(event["type"], "push_token")
         XCTAssertEqual(event["platform"], "apns_live_activity")
         XCTAssertEqual(event["token"], "0a1b2c")

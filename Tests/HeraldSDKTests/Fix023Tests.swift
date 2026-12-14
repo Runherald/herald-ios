@@ -25,7 +25,8 @@ final class Fix023Tests: XCTestCase {
         await core.flushNow()
         let last = try XCTUnwrap(harness.transport.batchBodies().last?.objectValue?["events"]?.arrayValue).compactMap(\.objectValue)
         let types = last.compactMap { $0["type"]?.stringValue }
-        XCTAssertEqual(Array(types.suffix(2)), ["push_token", "subscription"])
+        // A token starts no session (SDK audit IOS-2), so the subscription's session_start comes between them.
+        XCTAssertEqual(Array(types.filter { $0 != "session_start" }.suffix(2)), ["push_token", "subscription"])
         XCTAssertEqual(last.last?["state"], "subscribed")
     }
 

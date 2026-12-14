@@ -85,14 +85,11 @@ public final class Herald: Sendable {
         startedWith.withLock { $0 = configuration }
         let bridge = bridge
         let stream = stream
-        // Read now, on the main thread where configure runs: calls queued right after it must know whether this is a
-        // background launch (no sessions) and whether the SDK's files can be read yet (not before the first unlock).
+        // Read now, on the main thread where configure runs: the SDK's files can't be read before the first unlock.
         #if canImport(UIKit) && !os(watchOS)
-        let (launchedInBackground, protectedData) = Thread.isMainThread
-            ? MainActor.assumeIsolated { (UIApplication.shared.applicationState == .background, UIApplication.shared.isProtectedDataAvailable) }
-            : (false, true)
+        let protectedData = !Thread.isMainThread || MainActor.assumeIsolated { UIApplication.shared.isProtectedDataAvailable }
         #else
-        let (launchedInBackground, protectedData) = (false, true)
+        let protectedData = true
         #endif
         Task.detached(priority: .utility) {
             // Calls wait in the stream until the state can be read, so none is lost or applied to a phantom state.
@@ -100,8 +97,8 @@ public final class Herald: Sendable {
             if !protectedData, storage.isStateUnreadable { await Self.protectedDataAvailable() }
             let core = HeraldCore(
                 configuration: configuration, storage: storage, transport: transport, deviceInfo: deviceInfo,
-                output: bridge, launchedInBackground: launchedInBackground, heraldIdMirror: self.heraldIdState,
-                remoteVersion: self.remoteVersion, experiencesMirror: self.experiences
+                output: bridge, heraldIdMirror: self.heraldIdState, remoteVersion: self.remoteVersion,
+                experiencesMirror: self.experiences
             )
             let loaded = await core.state.enabled
             self.enabledState.withLock { if $0 == nil { $0 = loaded } }

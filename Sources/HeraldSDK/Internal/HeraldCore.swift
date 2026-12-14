@@ -84,10 +84,6 @@ actor HeraldCore {
     /// The server refused the app key: nothing is sent (and nothing dropped) until the next launch.
     private(set) var appKeyRejected = false
     private(set) var isForeground = false
-    /// In the background now: set by the launch state (`launchedInBackground`) and every move between foreground and
-    /// background in this process. Activity then never starts a session (`state.inBackground` is the last run's, kept
-    /// for the cold-start timeout).
-    private var inBackgroundNow: Bool
     /// Tooltips the presenter refused (their anchor isn't on screen): skipped so other pending messages can show, and
     /// offered again on `showNext()` (which `registerAnchor` calls) or the next activation.
     private(set) var waitingTooltipIds: Set<String> = []
@@ -121,7 +117,6 @@ actor HeraldCore {
         makeId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
         bundleId: String = Bundle.main.bundleIdentifier ?? "",
         registerForPush: @escaping @Sendable () async -> Void = PushRegistrar.register,
-        launchedInBackground: Bool = false,
         queueCap: Int = EventQueue.defaultCap,
         heraldIdMirror: OSAllocatedUnfairLock<String?> = OSAllocatedUnfairLock(initialState: nil),
         remoteVersion: OSAllocatedUnfairLock<String?> = OSAllocatedUnfairLock(initialState: nil),
@@ -135,7 +130,6 @@ actor HeraldCore {
         self.experiencesMirror = experiencesMirror
         self.bundleId = bundleId
         self.registerForPush = registerForPush
-        inBackgroundNow = launchedInBackground
         localConfiguration = configuration
         // The cached remote settings apply before anything is recorded; the launch fetch refreshes them.
         remote = storage.loadRemoteConfig(appKey: configuration.appKey)
@@ -355,7 +349,8 @@ actor HeraldCore {
                 Log.debug("Ignoring schemaVersion \"\(schemaVersion)\" on \(name): expected a version such as 1-0-0")
             }
         }
-        record("track", fields)
+        // Geofence crossings happen in the background (HeraldGeofence): no session.
+        if name == "$geofence_enter" || name == "$geofence_exit" { enqueue("track", fields) } else { record("track", fields) }
         fire(.event(name: name, properties: properties))
     }
 
@@ -470,7 +465,7 @@ actor HeraldCore {
             "platform": .string(platform), "token": .string(token), "environment": .string(PushEnvironment.current),
         ]
         if !bundleId.isEmpty { fields["bundleId"] = .string(Validation.truncated(bundleId, Validation.maxName)) }
-        record("push_token", fields)
+        enqueue("push_token", fields)  // registration runs at every launch, background ones included: no session
     }
 
     /// The user acted on a Herald push (`open`, `button` or `dismiss`). Opens evaluate `push_open` triggers.
@@ -752,15 +747,16 @@ actor HeraldCore {
         ]
         if let decisionId { fields["decisionId"] = .string(decisionId) }
         if action == "button", let buttonId { fields["buttonId"] = .string(buttonId) }
-        record("interaction", fields)
+        // A push dismissal arrives in the background: no session.
+        if kind == "push", action == "dismiss" { enqueue("interaction", fields) } else { record("interaction", fields) }
         return true
     }
 
-    /// Records an event in the current session, starting a new session first if needed. In the background (a push
-    /// token, push dismissal or geofence crossing after a background launch) it only continues an unexpired session:
-    /// activity the person never saw starts no session and no message sync.
+    /// Records an event in the current session, starting a new session first if needed. Activity that is background
+    /// by nature (push and Live Activity tokens, push dismissals, geofence crossings) uses `enqueue` instead: the
+    /// person never saw it, so it starts no session and no message sync.
     private func record(_ type: String, _ fields: [String: HeraldValue]) {
-        ensureSession(start: !inBackgroundNow)
+        ensureSession()
         enqueue(type, fields)
     }
 
@@ -791,9 +787,8 @@ actor HeraldCore {
     // MARK: - Sessions
 
     /// Continues the current session or, after the foreground (or, once backgrounded, the background) timeout of
-    /// inactivity, ends it and starts a new one (only with `start`). A session persisted by an earlier launch continues
-    /// the same way.
-    func ensureSession(start: Bool = true) {
+    /// inactivity, ends it and starts a new one. A session persisted by an earlier launch continues the same way.
+    func ensureSession() {
         let date = now()
         let timeout = state.inBackground ? configuration.backgroundSessionTimeout : configuration.foregroundSessionTimeout
         if var session = state.session {
@@ -809,12 +804,7 @@ actor HeraldCore {
                 return
             }
             enqueueSessionEnd(session)
-            if !start {
-                state.session = nil
-                persist()
-            }
         }
-        guard start else { return }
         let session = SessionState(id: String(Int64(date.timeIntervalSince1970 * 1000)), startedAt: date, lastActivityAt: date)
         let previousId = state.session?.id ?? state.lastSessionId
         state.session = session
@@ -850,7 +840,6 @@ actor HeraldCore {
     /// `lifecycle` false (re-enabled while in the foreground) sends none.
     func appDidBecomeActive(lifecycle: Bool = true) {
         isForeground = true
-        inBackgroundNow = false
         if configFetchedAt.map({ now().timeIntervalSince($0) >= Self.configFetchInterval }) ?? true { fetchConfig() }
         let opened = appOpenPending
         appOpenPending = false
@@ -877,7 +866,6 @@ actor HeraldCore {
     /// hold its background-task assertion until the upload really finishes, without blocking recording.
     func appDidEnterBackground() -> Task<Void, Never> {
         isForeground = false
-        inBackgroundNow = true
         // Persisted: a cold start after a kill in the background decides continuation with the background timeout.
         state.inBackground = true
         persist()
