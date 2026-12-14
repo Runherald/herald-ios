@@ -13,7 +13,7 @@ In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/Runherald/herald-ios", from: "0.7.0"),
+    .package(url: "https://github.com/Runherald/herald-ios", from: "0.8.0"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
