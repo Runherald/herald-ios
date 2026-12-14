@@ -21,7 +21,7 @@ final class LiveActivityTokenTests: XCTestCase {
         XCTAssertEqual(event["type"], "push_token")
         XCTAssertEqual(event["platform"], "apns_live_activity")
         XCTAssertEqual(event["token"], "0a1b2c")
-        XCTAssertEqual(event["environment"], "production")
+        XCTAssertEqual(event["environment"], .string(PushEnvironment.current), "sandbox on a simulator or development build")
         XCTAssertEqual(event["bundleId"], "com.lumen.app")
     }
 

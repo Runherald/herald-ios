@@ -51,6 +51,12 @@ public final class InAppMessageActions {
         finish()
     }
 
+    /// Takes the message down without logging anything: the app, not the person, closed it.
+    func close() {
+        guard !finished else { return }
+        finish()
+    }
+
     private func finish() {
         finished = true
         onFinish()

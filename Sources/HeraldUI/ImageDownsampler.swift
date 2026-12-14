@@ -11,8 +11,17 @@ enum ImageDownsampler {
 
     /// A thumbnail whose long edge is at most `maxPixelSize`, or nil when the file is not an image.
     static func downsample(fileAt url: URL, maxPixelSize: Int) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
-        else { return nil }
+        CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+            .flatMap { thumbnail($0, maxPixelSize: maxPixelSize) }
+    }
+
+    /// The same from downloaded bytes, so nothing is written to disk.
+    static func downsample(data: Data, maxPixelSize: Int) -> CGImage? {
+        CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+            .flatMap { thumbnail($0, maxPixelSize: maxPixelSize) }
+    }
+
+    private static func thumbnail(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

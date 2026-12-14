@@ -43,7 +43,12 @@ final class WireFormatTests: XCTestCase {
                 return .object(object)
             })
         }
-        expected["events"] = withoutIds(try XCTUnwrap(expected["events"]?.arrayValue))
+        // The fixture is an App Store build's batch; the environment comes from how the tests were built (sandbox on a simulator).
+        expected["events"] = withoutIds(try XCTUnwrap(expected["events"]?.arrayValue).map { event in
+            guard var object = event.objectValue, object["type"] == "push_token" else { return event }
+            object["environment"] = .string(PushEnvironment.current)
+            return .object(object)
+        })
 
         var events = try XCTUnwrap(actual["events"]?.arrayValue)
         XCTAssertEqual(events.compactMap { $0.objectValue?["id"]?.stringValue }, (1...10).map { String(format: "0b8f3c2e-0000-4000-8000-%012d", $0) })

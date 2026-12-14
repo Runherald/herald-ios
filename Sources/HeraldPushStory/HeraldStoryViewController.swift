@@ -1,5 +1,6 @@
 #if canImport(UIKit) && canImport(UserNotificationsUI)
 import HeraldNotificationService
+import ImageIO
 import UIKit
 import UserNotifications
 import UserNotificationsUI
@@ -73,7 +74,7 @@ open class HeraldStoryViewController: UIViewController, @preconcurrency UNNotifi
             if let attachment = content.attachments.first(where: { $0.identifier == HeraldStory.attachmentId(i) }),
                 attachment.url.startAccessingSecurityScopedResource()
             {
-                images[i] = UIImage(contentsOfFile: attachment.url.path)
+                images[i] = Self.decode(attachment.url, maxPixelSize: maxPixelSize)
                 attachment.url.stopAccessingSecurityScopedResource()
             }
         }
@@ -116,10 +117,31 @@ open class HeraldStoryViewController: UIViewController, @preconcurrency UNNotifi
         extensionContext?.notificationActions = actions
     }
 
-    /// A page whose image the service extension couldn't attach: downloaded here.
+    /// Content extensions have little memory: a page is decoded at the drawn width, never at full resolution.
+    private var maxPixelSize: Int { Int(max(view.bounds.width, 320) * traitCollection.displayScale) }
+
+    static func decode(_ file: URL, maxPixelSize: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    /// A page whose image the service extension couldn't attach: downloaded here, at most `HeraldRichPush.maxBytes`.
     private func load(_ i: Int, from url: URL) {
+        let maxPixelSize = maxPixelSize
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { return }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = HeraldRichPush.defaultTimeout
+            guard let (file, _) = try? await HeraldRichPush.download(request, limit: HeraldRichPush.maxBytes, session: .shared)
+            else { return }
+            let image = HeraldStoryViewController.decode(file, maxPixelSize: maxPixelSize)
+            try? FileManager.default.removeItem(at: file)
+            guard let image else { return }
             await MainActor.run {
                 guard let self else { return }
                 self.images[i] = image

@@ -103,7 +103,7 @@ public struct ContentCardFeed<CardContent: View>: View {
             onCardClick(card)
             return
         }
-        guard let url = card.url else { return }
+        guard let url = card.url, Herald.opensOutside(url) else { return }
         if Herald.shared.deepLinkHandler?(url) == true { return }
         openURL(url)
     }

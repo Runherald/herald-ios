@@ -413,7 +413,7 @@ final class CoreBehaviorTests: XCTestCase {
         let events = try harness.transport.batchBodies().flatMap { $0.objectValue?["events"]?.arrayValue ?? [] }
         let tokens = events.compactMap(\.objectValue).filter { $0["type"] == "push_token" }
         XCTAssertEqual(tokens.count, 2)
-        XCTAssertEqual(tokens.first?["environment"], "production")
+        XCTAssertEqual(tokens.first?["environment"], .string(PushEnvironment.current), "sandbox on a simulator or development build")
         XCTAssertEqual(tokens.first?["bundleId"], "com.lumen.app")
     }
 }

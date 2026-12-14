@@ -21,6 +21,30 @@ final class PreferencesTests: XCTestCase {
         }
     }
 
+    /// SDK audit 2026-12-14 IOS-8: before configure the call waited forever in the call buffer.
+    func testBeforeConfigureThrowsNotConfigured() async {
+        do {
+            _ = try await Herald().getPreferences()
+            XCTFail("expected notConfigured")
+        } catch {
+            XCTAssertEqual(error as? HeraldPreferencesError, .notConfigured)
+        }
+    }
+
+    /// SDK audit 2026-12-14 IOS-8: a malformed answer surfaced a raw DecodingError.
+    func testUnreadableAnswerThrowsInvalid() async {
+        let transport = FakeTransport()
+        transport.enqueuePreferences(FakeResponse(status: 200, body: Data(#"{"data":{}}"#.utf8)))
+        let herald = started(transport)
+        herald.identify(userId: "u_1")
+        do {
+            _ = try await herald.getPreferences()
+            XCTFail("expected invalid")
+        } catch {
+            XCTAssertEqual(error as? HeraldPreferencesError, .invalid)
+        }
+    }
+
     func testGetsAndSetsTheSignedInPersonsPreferences() async throws {
         let transport = FakeTransport()
         let body = #"{"data":{"categories":[{"key":"promotions","name":"Deals","description":null}],"channels":["push","email"],"optOuts":[{"category":"promotions","channel":"*"}]}}"#

@@ -68,6 +68,10 @@ struct PersistedState: Codable, Equatable {
     var attributionUserId: String?
     /// The one re-send with a user id is settled (accepted or refused).
     var attributionResent = false
+    /// The `trackingConsent` the settled first request carried.
+    var attributionConsent: Bool?
+    /// The one re-send after consent turned true is settled.
+    var attributionConsentResent = false
     /// The app's `setAdTrackingConsent`; nil until it calls it.
     var adTrackingConsent: Bool?
 
@@ -81,6 +85,7 @@ struct PersistedState: Codable, Equatable {
         case impressedCardIds, userTokenRequired, liveActivityToken, heraldId, appVersion, appBuild, sessionIndex, lastSessionId
         case inBackground, consent, experiences
         case attributionStatus, attributionFirstAttemptAt, attributionUserId, attributionResent, adTrackingConsent
+        case attributionConsent, attributionConsentResent
     }
 
     /// Every field but the device id is optional, so state written by an older SDK version still loads.
@@ -117,6 +122,8 @@ struct PersistedState: Codable, Equatable {
         attributionUserId = c.lenient(String.self, .attributionUserId)
         attributionResent = c.lenient(Bool.self, .attributionResent) ?? false
         adTrackingConsent = c.lenient(Bool.self, .adTrackingConsent)
+        attributionConsent = c.lenient(Bool.self, .attributionConsent)
+        attributionConsentResent = c.lenient(Bool.self, .attributionConsentResent) ?? false
     }
 }
 
@@ -164,6 +171,11 @@ struct Storage {
     func loadState() -> PersistedState? {
         guard let data = try? Data(contentsOf: stateURL) else { return nil }
         return try? JSONDecoder().decode(PersistedState.self, from: data)
+    }
+
+    /// state.json is there but can't be read, as before the first unlock after a reboot (data protection).
+    var isStateUnreadable: Bool {
+        FileManager.default.fileExists(atPath: stateURL.path) && (try? Data(contentsOf: stateURL)) == nil
     }
 
     func saveState(_ state: PersistedState) {
@@ -214,7 +226,8 @@ struct Storage {
 
     /// Keeps the opt-out marker: a wipe leaves the SDK disabled.
     func wipe() {
-        for url in [queueURL, stateURL, messagesURL, diagnosticsURL] {
+        // geofences.json is HeraldGeofence's (GeofenceState.fileURL), in the same directory.
+        for url in [queueURL, stateURL, messagesURL, diagnosticsURL, directory.appendingPathComponent("geofences.json")] {
             try? FileManager.default.removeItem(at: url)
         }
     }

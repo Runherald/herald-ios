@@ -225,7 +225,9 @@ public final class Herald: Sendable {
     /// The signed-in person's message preferences, for an in-app preference screen. Throws
     /// `HeraldPreferencesError.notIdentified` before `identify(userId:)`.
     public func getPreferences() async throws -> HeraldPreferences {
-        try HeraldPreferences.decode(try await preferences(nil))
+        let data = try await preferences(nil)
+        guard let preferences = try? HeraldPreferences.decode(data) else { throw HeraldPreferencesError.invalid }
+        return preferences
     }
 
     /// Turns a category on or off on a channel for the signed-in person. `category` is a key from
@@ -236,7 +238,9 @@ public final class Herald: Sendable {
     }
 
     private func preferences(_ change: HeraldCore.PreferenceChange?) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        // Buffered until configure, the call could wait forever.
+        guard configured.withLock({ $0 }) else { throw HeraldPreferencesError.notConfigured }
+        return try await withCheckedThrowingContinuation { continuation in
             let sent = send { core in
                 Task {
                     do { continuation.resume(returning: try await core.preferences(change)) } catch { continuation.resume(throwing: error) }
@@ -614,11 +618,23 @@ public final class Herald: Sendable {
     }
 
     @MainActor func openDeepLink(_ url: URL, source: String) {
+        guard Self.opensOutside(url) else {
+            return Log.warning("Refused to open a \(url.scheme ?? "scheme-less") link from a message")
+        }
         send { core in core.deepLinkOpened(url, source: source) }
         if bridge.deepLinkHandler?(url) == true { return }
         #if canImport(UIKit) && !os(watchOS)
         UIApplication.shared.open(url)
         #endif
+    }
+}
+
+extension Herald {
+    /// The one rule for every link a message opens (push taps, buttons, cards, banners, screens, HTML): never a file,
+    /// content, javascript, data, about or blob URL, or one without a scheme, whoever handles it.
+    package static func opensOutside(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return !["file", "content", "javascript", "data", "about", "blob"].contains(scheme)
     }
 }
 

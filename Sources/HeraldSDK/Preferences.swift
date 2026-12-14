@@ -43,4 +43,8 @@ public enum HeraldPreferencesError: Error, Equatable {
     case notIdentified
     /// Herald answered with this HTTP status (400: unknown category or channel; 401: missing or wrong user token, or identity verification is off).
     case http(Int)
+    /// The request didn't reach Herald or got no answer (offline, timeout).
+    case network
+    /// Herald's answer couldn't be read.
+    case invalid
 }

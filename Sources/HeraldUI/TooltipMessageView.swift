@@ -60,7 +60,8 @@ public struct TooltipMessageView: View {
                 let origin = geo.frame(in: .global).origin
                 placed(frame.offsetBy(dx: -origin.x, dy: -origin.y), in: geo.size, colors: colors)
             } else {
-                Color.clear.onAppear { actions.dismiss() }
+                // The anchor is gone: not the person's dismissal, so nothing is logged.
+                Color.clear.onAppear { actions.close() }
             }
         }
         .ignoresSafeArea()

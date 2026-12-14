@@ -16,6 +16,10 @@ final class HeraldFacadeTests: XCTestCase {
         var configuration = HeraldConfiguration(appKey: "pk_live", endpoint: URL(string: "https://h.example.com")!)
         configuration.flushInterval = 3600
         herald.start(configuration, storage: { Storage(directory: directory) }, transport: transport, deviceInfo: FixtureDeviceInfo())
+        #if canImport(UIKit)
+        // UIKit's didBecomeActive, which a test bundle without an active app never posts (macOS sends it from start).
+        herald.send { core in core.appDidBecomeActive() }
+        #endif
         herald.identify(userId: "u_1", traits: ["plan": "free"])
         herald.track("workout_completed", properties: ["minutes": 5])
         herald.setEmail("maya@example.com")

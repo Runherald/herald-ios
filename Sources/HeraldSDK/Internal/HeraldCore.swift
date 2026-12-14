@@ -89,6 +89,9 @@ actor HeraldCore {
     private(set) var waitingTooltipIds: Set<String> = []
     /// No state on disk at launch: the first launch of this install.
     private let isFreshInstall: Bool
+    /// state.json exists but can't be read (before the first unlock): this launch persists, records and sends nothing,
+    /// so it never mints a phantom device or a second install.
+    private let stateUnreadable: Bool
     /// `$app_opened` waits for this launch's first foreground; a push tap seen before it sets `from_push`.
     private var appOpenPending = true
     private var openedFromPush = false
@@ -143,9 +146,15 @@ actor HeraldCore {
         crashReports = configuration.crashReports
             ? CrashReports(configuration: configuration, fileURL: storage.diagnosticsURL, transport: transport) : nil
         let loaded = storage.loadState()
-        isFreshInstall = loaded == nil
+        let unreadable = loaded == nil && storage.isStateUnreadable
+        stateUnreadable = unreadable
+        isFreshInstall = loaded == nil && !unreadable
         state = loaded ?? PersistedState(deviceId: UUID().uuidString.lowercased())
         if storage.isDisabledMarked { state.enabled = false }
+        // Attribution is for fresh installs: state from before it (or from an app that set adivoKey later) never sends.
+        if loaded != nil, state.attributionStatus == nil, state.attributionFirstAttemptAt == nil {
+            state.attributionStatus = HeraldCore.attributionGaveUp
+        }
         queue = EventQueue(fileURL: storage.queueURL, cap: queueCap)
         engine = InAppEngine(minimumInterval: configuration.inAppMinimumInterval)
         engine.lastShown = state.lastShown[state.userId ?? Self.anonymousKey] ?? [:]
@@ -156,7 +165,7 @@ actor HeraldCore {
             engine.messages = payload.inAppMessages
         }
         experiencesMirror.withLock { [experiences = state.experiences] in $0 = experiences }
-        storage.saveState(state)
+        if !unreadable { storage.saveState(state) }
         heraldIdMirror.withLock { [id = state.heraldId] in $0 = id }
     }
 
@@ -375,9 +384,12 @@ actor HeraldCore {
         guard state.enabled else { return }
         let code = currency.uppercased()
         var problem = Validation.length("productId", productId, max: Validation.maxName)
-        if code.utf16.count != 3 { problem = problem ?? "currency must be a 3-letter ISO 4217 code" }
-        if quantity <= 0 { problem = problem ?? "quantity must be positive" }
-        if !price.isFinite { problem = problem ?? "price must be finite" }
+        // The server's limits (rust/herald-api domain/sdk.rs): A-Z currency, |price| <= 1,000,000, quantity 1-10,000.
+        if code.range(of: "^[A-Z]{3}$", options: .regularExpression) == nil {
+            problem = problem ?? "currency must be a 3-letter ISO 4217 code"
+        }
+        if quantity <= 0 || quantity > 10_000 { problem = problem ?? "quantity must be 1 to 10,000" }
+        if !price.isFinite || abs(price) > 1_000_000 { problem = problem ?? "price must be finite and at most 1,000,000" }
         if rejected("trackPurchase", problem ?? Validation.properties("properties", properties)) { return }
         record("purchase", [
             "productId": .string(productId), "price": .number(price), "currency": .string(code),
@@ -656,7 +668,8 @@ actor HeraldCore {
         intervalRetry?.cancel()
         // Not tracked by `drain()`: it sleeps in real time.
         intervalRetry = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(seconds, 0.1) * 1_000_000_000))
+            // Clamped: an app-set interval of infinity or 1e12 s would trap the conversion.
+            try? await Task.sleep(nanoseconds: UInt64(min(max(0.1, seconds), 365 * 86_400) * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await self?.showPendingIfPossible()
         }
@@ -734,16 +747,18 @@ actor HeraldCore {
         return true
     }
 
-    /// Records an event in the current session, starting a new session first if needed.
+    /// Records an event in the current session, starting a new session first if needed. In the background (a push
+    /// token, push dismissal or geofence crossing after a background launch) it only continues an unexpired session:
+    /// activity the person never saw starts no session and no message sync.
     private func record(_ type: String, _ fields: [String: HeraldValue]) {
-        ensureSession()
+        ensureSession(start: isForeground || !state.inBackground)
         enqueue(type, fields)
     }
 
     private func enqueue(_ type: String, _ fields: [String: HeraldValue], sessionId: String? = nil, at date: Date? = nil) {
         // Push tokens and subscriptions are queued under the kill switch (and sent once it lifts), so a device that
         // registered or unsubscribed meanwhile isn't lost; nothing is sent while it is on.
-        guard remoteCollects || Self.deliveryTypes.contains(type) else { return }
+        guard !stateUnreadable, remoteCollects || Self.deliveryTypes.contains(type) else { return }
         var event = fields
         event["id"] = .string(makeId())
         event["type"] = .string(type)
@@ -767,8 +782,9 @@ actor HeraldCore {
     // MARK: - Sessions
 
     /// Continues the current session or, after the foreground (or, once backgrounded, the background) timeout of
-    /// inactivity, ends it and starts a new one. A session persisted by an earlier launch continues the same way.
-    func ensureSession() {
+    /// inactivity, ends it and starts a new one (only with `start`). A session persisted by an earlier launch continues
+    /// the same way.
+    func ensureSession(start: Bool = true) {
         let date = now()
         let timeout = state.inBackground ? configuration.backgroundSessionTimeout : configuration.foregroundSessionTimeout
         if var session = state.session {
@@ -784,7 +800,12 @@ actor HeraldCore {
                 return
             }
             enqueueSessionEnd(session)
+            if !start {
+                state.session = nil
+                persist()
+            }
         }
+        guard start else { return }
         let session = SessionState(id: String(Int64(date.timeIntervalSince1970 * 1000)), startedAt: date, lastActivityAt: date)
         let previousId = state.session?.id ?? state.lastSessionId
         state.session = session
@@ -868,7 +889,7 @@ actor HeraldCore {
         let interval = configuration.flushInterval
         flushTimer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(max(interval, 1) * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(min(max(1, interval), 365 * 86_400) * 1_000_000_000))
                 if Task.isCancelled { return }
                 await self?.scheduleFlush()
                 await self?.syncIfStale()
@@ -916,7 +937,7 @@ actor HeraldCore {
     /// Before the SDK goes quiet, tells Herald to stop pushing to this device: one `subscription push
     /// unsubscribed` batch, sent once in the background and never queued or retried (best effort).
     private func sendPushUnsubscribe() {
-        guard state.enabled, state.pushToken != nil else { return }
+        guard state.enabled, !stateUnreadable, state.pushToken != nil else { return }
         var event: [String: HeraldValue] = [
             "id": .string(makeId()), "type": "subscription", "timestamp": .string(WireDate.format(now())),
             "channel": "push", "state": "unsubscribed",
@@ -952,6 +973,7 @@ actor HeraldCore {
         heraldIdMirror.withLock { $0 = nil }
         experiencesMirror.withLock { $0 = [:] }
         state.enabled = false
+        state.attributionStatus = Self.attributionGaveUp  // the same install: never attributed twice
         cards = []
         banners = []
         engine = InAppEngine(minimumInterval: configuration.inAppMinimumInterval)
@@ -963,7 +985,9 @@ actor HeraldCore {
         publishCards()
     }
 
-    private func persist() { storage.saveState(state) }
+    private func persist() {
+        if !stateUnreadable { storage.saveState(state) }
+    }
 
     /// A new person (sign-out, another user) has no User ID until their first accepted batch.
     private func setHeraldId(_ id: String?) {
@@ -1050,7 +1074,11 @@ actor HeraldCore {
             let (batch, userId) = nextBatch()
             guard !batch.isEmpty else { break }
             let droppedReported = state.dropped
-            guard let (body, sent) = await batchBody(batch, userId: userId, dropped: droppedReported) else {
+            let deviceId = state.deviceId
+            let built = await batchBody(batch, userId: userId, dropped: droppedReported, deviceId: deviceId)
+            // wipeData(), setEnabled(false) or the kill switch ran while the batch was built: it must not go out.
+            guard state.enabled, remoteCollects, state.deviceId == deviceId else { return }
+            guard let (body, sent) = built else {
                 // A single event too large to send: drop it rather than block the queue forever.
                 Log.error("Dropping an event larger than \(Self.maxBatchBytes / 1024) KB")
                 queue.remove(ids: [batch[0].id])
@@ -1064,7 +1092,6 @@ actor HeraldCore {
             let ids = Set(sent.map(\.id))
             let outcome: BatchOutcome
             var responseBody = Data()
-            let deviceId = state.deviceId
             do {
                 let (data, response) = try await transport.send(request)
                 responseBody = data
@@ -1237,7 +1264,7 @@ actor HeraldCore {
             request = makeRequest(path: "api/v1/sdk/preferences", userId: userId, query: [URLQueryItem(name: "userId", value: userId)])
             request.httpMethod = "GET"
         }
-        let (data, response) = try await transport.send(request)
+        guard let (data, response) = try? await transport.send(request) else { throw HeraldPreferencesError.network }
         guard (200..<300).contains(response.statusCode) else { throw HeraldPreferencesError.http(response.statusCode) }
         return data
     }
@@ -1258,7 +1285,8 @@ actor HeraldCore {
 
     // MARK: - Remote config
 
-    private var remoteCollects: Bool { remote?.collects ?? true }
+    /// Also false for a launch whose state couldn't be read: no flush, sync, crash report or attribution then.
+    private var remoteCollects: Bool { !stateUnreadable && (remote?.collects ?? true) }
     /// On, and not turned off remotely: crash reports go out only then.
     var collectsNow: Bool { state.enabled && remoteCollects }
     static let deliveryTypes: Set<String> = ["push_token", "subscription"]
@@ -1330,15 +1358,23 @@ actor HeraldCore {
     func setAdTrackingConsent(_ consent: Bool) {
         state.adTrackingConsent = consent
         persist()
+        sendAttribution()  // the one re-send when consent turned true after a request without it
     }
 
-    /// With `adivoKey` and `adivoURL`: posts a fresh AdServices token to Adivo once, then once more with the user id
-    /// when a user not in the accepted request is identified. No token, no request. 2xx settles it, a 4xx (not 429)
+    /// ATT decides; the app's `setAdTrackingConsent(false)` can only withhold it.
+    private var trackingConsent: Bool { state.adTrackingConsent != false && trackingAuthorized() }
+
+    /// With `adivoKey` and an https `adivoURL`, on a fresh install only: posts a fresh AdServices token to Adivo once,
+    /// then once more with the user id when a user not in the accepted request is identified, and once more when
+    /// tracking consent turned true after a request without it. No token, no request. 2xx settles it, a 4xx (not 429)
     /// gives up, anything else retries at the next launch for 7 days from the first request. Same rules as Android.
     func sendAttribution() {
         guard let key = configuration.adivoKey, !key.isEmpty else { return }
         guard let base = configuration.adivoURL else {
             return Log.warning("adivoKey is set without adivoURL; install attribution is off")
+        }
+        guard base.scheme?.lowercased() == "https" else {
+            return Log.warning("adivoURL must be https; install attribution is off")
         }
         guard state.enabled, remoteCollects, !attributionInFlight else { return }
         let resend: Bool
@@ -1346,13 +1382,15 @@ actor HeraldCore {
         case nil:
             resend = false
         case Self.attributionSent:
-            guard !state.attributionResent, let userId = state.userId, userId != state.attributionUserId else { return }
+            let newUser = !state.attributionResent && state.userId != nil && state.userId != state.attributionUserId
+            let newConsent = !state.attributionConsentResent && state.attributionConsent == false && trackingConsent
+            guard newUser || newConsent else { return }
             resend = true
         default:
             return
         }
         if !resend, let first = state.attributionFirstAttemptAt, now().timeIntervalSince(first) > Self.attributionWindow {
-            state.attributionStatus = Self.attributionGaveUp
+            state.attributionStatus = HeraldCore.attributionGaveUp
             return persist()
         }
         attributionInFlight = true
@@ -1376,10 +1414,10 @@ actor HeraldCore {
         guard state.enabled else { return }
         let deviceId = state.deviceId
         let userId = state.userId
+        let consent = trackingConsent
         var body: [String: HeraldValue] = [
             "deviceId": .string(deviceId), "platform": "ios", "appleAdServicesToken": .string(token),
-            // ATT decides; the app's setAdTrackingConsent(false) can only withhold it.
-            "trackingConsent": .bool(state.adTrackingConsent != false && trackingAuthorized()),
+            "trackingConsent": .bool(consent),
             "appVersion": .string(appVersion),
         ]
         if let userId { body["userId"] = .string(userId) }
@@ -1398,10 +1436,12 @@ actor HeraldCore {
         let accepted = (200..<300).contains(status)
         if !accepted { Log.warning("Adivo refused the install attribution (\(status)); not retrying") }
         if resend {
-            state.attributionResent = true
+            if userId != nil, userId != state.attributionUserId { state.attributionResent = true }
+            if consent, state.attributionConsent == false { state.attributionConsentResent = true }
         } else {
             state.attributionStatus = accepted ? Self.attributionSent : Self.attributionGaveUp
             state.attributionUserId = userId
+            state.attributionConsent = consent
         }
         persist()
     }

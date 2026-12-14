@@ -5,7 +5,7 @@ The Herald iOS SDK connects an iOS app to [Herald](https://runherald.com). It id
 ## Requirements
 
 - iOS 16 or later (macOS 13 for `HeraldSDK` only)
-- Xcode 16 or later (Swift tools version 6.0); your app can use Swift 5 or 6
+- Xcode 16 or later (Swift tools version 6.0); your app can use Swift 5 or 6. App Store uploads need Xcode 26 (Apple's requirement since 2026-04-28)
 
 ## Install
 

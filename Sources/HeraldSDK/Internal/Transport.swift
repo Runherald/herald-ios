@@ -72,7 +72,8 @@ enum Backoff {
     static func rejectedEvents(_ body: Data) -> [(index: Int, line: String)] {
         let data = (try? JSONDecoder().decode(HeraldValue.self, from: body))?.objectValue?["data"]?.objectValue
         return (data?["rejected"]?.arrayValue ?? []).compactMap(\.objectValue).map { r in
-            let index = Int(r["index"]?.numberValue ?? -1)
+            // Int(exactly:) never traps on a huge, fractional or non-finite index from a bad reply.
+            let index = r["index"]?.numberValue.flatMap { Int(exactly: $0) } ?? -1
             let id = r["id"]?.stringValue ?? "#\(index)"
             return (index, "\(id): \(r["reason"]?.stringValue ?? "?") (\(r["detail"]?.stringValue ?? ""))")
         }

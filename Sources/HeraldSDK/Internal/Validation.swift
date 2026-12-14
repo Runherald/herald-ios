@@ -21,6 +21,7 @@ enum Validation {
     static func attributes(_ field: String, _ map: [String: HeraldValue]) -> String? {
         for (key, value) in map {
             if let problem = length("\(field) key", key, max: maxName) { return problem }
+            if key.hasPrefix("computed_") { return "\(field) key '\(key)': keys starting with computed_ are reserved" }
             switch value {
             case .string, .bool, .null: break
             case .number(let number) where number.isFinite: break

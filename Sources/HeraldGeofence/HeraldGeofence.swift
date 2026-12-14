@@ -176,6 +176,8 @@ final class GeofenceMonitor: NSObject, CLLocationManagerDelegate {
 
     /// Monitors the nearest geofences in the slots the app's own regions leave free.
     private func pick(near location: CLLocation?) {
+        // A significant change after setEnabled(false) or wipeData() stops monitoring instead of re-registering.
+        guard herald?.isEnabled != false else { return forget() }
         guard let manager, let geofences = state?.list?.geofences else { return }
         let ours = manager.monitoredRegions.filter { $0.identifier.hasPrefix(Self.prefix) }
         let slots = Self.regionLimit - (manager.monitoredRegions.count - ours.count)

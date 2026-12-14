@@ -159,6 +159,52 @@ final class AttributionTests: XCTestCase {
         XCTAssertEqual(try body(2)["userId"], "u1")
     }
 
+    /// SDK audit 2026-12-14 IOS-4: an install whose state predates attribution (an upgrade) is not a new install.
+    func testExistingInstallFromBeforeAttributionNeverSends() async throws {
+        let old = harness.makeCore()  // an earlier SDK, or the app before it set adivoKey
+        await old.start()
+        await old.drain()
+        await launch()
+        await launch()
+        XCTAssertTrue(harness.transport.attributionRequests.isEmpty)
+        XCTAssertEqual(source.calls, 0)
+    }
+
+    /// SDK audit 2026-12-14 IOS-4: wipeData() then setEnabled(true) is the same install: no second attribution.
+    func testWipeDataNeverAttributesAgain() async throws {
+        let core = await launch()
+        await core.wipeData()
+        await core.setEnabled(true)
+        await core.identify(userId: "u1", traits: [:])
+        await core.drain()
+        await launch()
+        XCTAssertEqual(harness.transport.attributionRequests.count, 1)
+    }
+
+    /// SDK audit 2026-12-14 IOS-4: consent that turns true after a request without it re-sends once.
+    func testConsentTurningTrueResendsOnce() async throws {
+        let authorized = OSAllocatedUnfairLock(initialState: false)
+        harness.trackingAuthorized = { authorized.withLock { $0 } }
+        let core = await launch()
+        XCTAssertEqual(try body(0)["trackingConsent"], .bool(false))
+        authorized.withLock { $0 = true }  // the person allowed tracking in the ATT prompt
+        await core.setAdTrackingConsent(true)
+        await core.drain()
+        await core.setAdTrackingConsent(true)
+        await core.drain()
+        await launch()
+        XCTAssertEqual(harness.transport.attributionRequests.count, 2)
+        XCTAssertEqual(try body(1)["trackingConsent"], .bool(true))
+        XCTAssertEqual(try body(1)["deviceId"], try body(0)["deviceId"])
+    }
+
+    /// SDK audit 2026-12-14 SEC-10: the bearer key and device id never go over cleartext http.
+    func testHttpAdivoURLSendsNothing() async throws {
+        await launch { $0.adivoURL = URL(string: "http://adivo.test/")! }
+        XCTAssertTrue(harness.transport.attributionRequests.isEmpty)
+        XCTAssertEqual(source.calls, 0)
+    }
+
     func testDisabledSdkSendsNothing() async throws {
         let core = harness.makeCore(configured)
         await core.setEnabled(false)

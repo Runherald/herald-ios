@@ -80,7 +80,7 @@ public enum HeraldRichPush {
     /// Under the system's roughly 30 s limit for a service extension.
     public static let defaultTimeout: TimeInterval = 20
     /// Larger downloads are skipped (the system limit for an image attachment is 10 MB).
-    static let maxBytes = 10 * 1024 * 1024
+    package static let maxBytes = 10 * 1024 * 1024
     /// The payload key with the video URL (`image_url` is then its poster).
     public static let videoKey = "video_url"
     /// Herald keeps video attachments small: the extension has little time and memory.
@@ -143,7 +143,9 @@ public enum HeraldRichPush {
         var downloaded: URL?
         defer { if let downloaded { try? fileManager.removeItem(at: downloaded) } }
         do {
-            let (file, response) = try await withTimeout(timeout) { try await session.download(for: request) }
+            guard let (file, response) = try await withTimeout(timeout, {
+                try await download(request, limit: maxVideoBytes, session: session)
+            }) else { return nil }
             downloaded = file
             let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -270,7 +272,7 @@ public enum HeraldRichPush {
         return nil
     }
 
-    /// Downloads to a file (never into memory, so a large body cannot exhaust the extension's memory).
+    /// Downloads to a file (never into memory, so a large body cannot exhaust the extension's memory), stopping at `maxBytes`.
     static func downloadAttachment(
         from url: URL, timeout: TimeInterval, session: URLSession, identifier: String = "herald-image"
     ) async -> UNNotificationAttachment? {
@@ -282,7 +284,9 @@ public enum HeraldRichPush {
         var downloaded: URL?
         defer { if let downloaded { try? fileManager.removeItem(at: downloaded) } }
         do {
-            let (file, response) = try await withTimeout(timeout) { try await session.download(for: request) }
+            guard let (file, response) = try await withTimeout(timeout, {
+                try await download(request, limit: maxBytes, session: session)
+            }) else { return nil }
             downloaded = file
             let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -298,6 +302,20 @@ public enum HeraldRichPush {
         } catch {
             try? fileManager.removeItem(at: dir)
             return nil
+        }
+    }
+
+    /// Streams a 2xx body to a temporary file in chunks. A Content-Length over `limit` is refused before the body is
+    /// read, and the download stops as soon as the body passes `limit`, so a huge or endless body costs no data or disk
+    /// past it. Nil for a non-2xx answer or a body over `limit`.
+    package static func download(_ request: URLRequest, limit: Int, session: URLSession) async throws -> (URL, URLResponse)? {
+        let sink = try BoundedDownload(limit: limit)
+        let task = session.dataTask(with: request)
+        task.delegate = sink
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { sink.start(task, $0) }
+        } onCancel: {
+            task.cancel()
         }
     }
 
@@ -330,5 +348,65 @@ public enum HeraldRichPush {
             guard let first = try await group.next() else { throw Timeout() }
             return first
         }
+    }
+}
+
+/// The task delegate behind `HeraldRichPush.download`: writes each chunk to a file and finishes exactly once.
+private final class BoundedDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(URL, URLResponse)?, Error>?
+    private var response: URLResponse?
+    private var size = 0
+
+    init(limit: Int) throws {
+        self.limit = limit
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        handle = try FileHandle(forWritingTo: file)
+    }
+
+    func start(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<(URL, URLResponse)?, Error>) {
+        lock.withLock { self.continuation = continuation }
+        task.resume()
+    }
+
+    /// Only the first call counts; anything but a file to keep deletes it.
+    private func finish(_ result: Result<(URL, URLResponse)?, Error>) {
+        guard let continuation = lock.withLock({ () -> CheckedContinuation<(URL, URLResponse)?, Error>? in
+            defer { self.continuation = nil }
+            return self.continuation
+        }) else { return }
+        try? handle.close()
+        if (try? result.get()) == nil { try? FileManager.default.removeItem(at: file) }
+        continuation.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+            http.expectedContentLength <= Int64(limit)
+        else {
+            finish(.success(nil))
+            return completionHandler(.cancel)
+        }
+        self.response = response
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        size += data.count
+        guard size <= limit, (try? handle.write(contentsOf: data)) != nil else {
+            finish(.success(nil))
+            return dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { return finish(.failure(error)) }
+        finish(.success(response.map { (file, $0) }))
     }
 }

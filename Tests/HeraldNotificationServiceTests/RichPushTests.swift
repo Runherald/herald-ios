@@ -110,6 +110,22 @@ final class RichPushTests: XCTestCase {
         XCTAssertTrue(result.attachments.isEmpty, "UNNotificationAttachment does not take webp")
     }
 
+    /// SDK audit 2026-12-14 IOS-13: the body streams to a file and the download stops past the cap.
+    func testBoundedDownloadStopsPastTheLimit() async throws {
+        let request = URLRequest(url: URL(string: "https://x.test/a.png")!)
+        StubProtocol.body = Data(count: 11)
+        let over = try await HeraldRichPush.download(request, limit: 10, session: session)
+        XCTAssertNil(over)
+        StubProtocol.body = Data(count: 10)
+        let fits = try await HeraldRichPush.download(request, limit: 10, session: session)
+        let (file, _) = try XCTUnwrap(fits)
+        XCTAssertEqual(try Data(contentsOf: file).count, 10)
+        try FileManager.default.removeItem(at: file)
+        StubProtocol.status = 404
+        let refused = try await HeraldRichPush.download(request, limit: 10, session: session)
+        XCTAssertNil(refused)
+    }
+
     func testFallsBackOnUnknownType() async {
         StubProtocol.mimeType = "text/html"
         let result = await HeraldRichPush.attachImage(to: content(["image_url": "https://x.test/page"]), timeout: 5, session: session)

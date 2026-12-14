@@ -1,4 +1,5 @@
 #if os(iOS)
+import HeraldSDK
 import SwiftUI
 import WebKit
 
@@ -97,7 +98,7 @@ struct HTMLMessageWebView: UIViewRepresentable {
             }
             decisionHandler(.cancel)
             // Only a tap on a link counts as a click; redirects and script navigations are dropped.
-            if navigationAction.navigationType == .linkActivated, Self.opensOutside(url) {
+            if navigationAction.navigationType == .linkActivated, Herald.opensOutside(url) {
                 actions.bodyClicked(url: url)
             }
         }
@@ -111,7 +112,7 @@ struct HTMLMessageWebView: UIViewRepresentable {
             _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
             for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url, Self.opensOutside(url) {
+            if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url, Herald.opensOutside(url) {
                 actions.bodyClicked(url: url)
             }
             return nil
@@ -128,12 +129,6 @@ struct HTMLMessageWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             actions.dismiss()
-        }
-
-        /// Never hand file, javascript, data or about URLs to the app.
-        static func opensOutside(_ url: URL) -> Bool {
-            guard let scheme = url.scheme?.lowercased() else { return false }
-            return !["file", "javascript", "data", "about", "blob"].contains(scheme)
         }
     }
 }
