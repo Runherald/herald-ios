@@ -79,6 +79,29 @@ final class SDKAuditTests: XCTestCase {
         XCTAssertEqual(session, id)
     }
 
+    /// Review of #379: a launch in the background (after a kill or a crash) records without starting a session; a
+    /// foreground cold launch still starts one before didBecomeActive, whatever the last run left in `inBackground`.
+    func testBackgroundLaunchStartsNoSession() async throws {
+        let harness = CoreHarness()
+        let first = harness.makeCore()
+        await first.track("a", properties: [:], schemaVersion: nil)  // the last run ended in the foreground (a crash)
+        await first.drain()
+        harness.clock.advance(3600)
+        let relaunched = harness.makeCore(launchedInBackground: true)
+        await relaunched.track("$geofence_enter", properties: [:], schemaVersion: nil)
+        await relaunched.drain()
+        await relaunched.flushNow()
+        XCTAssertEqual(try events(harness).compactMap { $0["type"]?.stringValue }, ["session_start", "track", "session_end", "track"])
+        XCTAssertEqual(harness.transport.messageRequests.count, 1, "only the first launch's session synced")
+
+        _ = await relaunched.appDidEnterBackground()  // persists inBackground
+        harness.clock.advance(3600)
+        let opened = harness.makeCore()  // opened from the icon
+        await opened.identify(userId: "u1", traits: [:])
+        let session = await opened.state.session
+        XCTAssertNotNil(session, "a foreground cold launch starts a session before didBecomeActive")
+    }
+
     /// IOS-3: state.json exists but can't be read (before the first unlock): no new device, nothing persisted or sent.
     func testUnreadableStateKeepsTheLaunchQuiet() async throws {
         let harness = CoreHarness()
@@ -104,6 +127,10 @@ final class SDKAuditTests: XCTestCase {
         XCTAssertTrue(harness.transport.batchRequests.isEmpty)
         XCTAssertTrue(harness.transport.messageRequests.isEmpty)
         XCTAssertTrue(harness.transport.attributionRequests.isEmpty)
+        let confirmed = await withCheckedContinuation { done in Task { await core.confirmFlush { done.resume(returning: $0) } } }
+        XCTAssertFalse(confirmed, "nothing was sent")
+        await core.setEnabled(false)
+        XCTAssertTrue(Storage(directory: harness.directory).isDisabledMarked, "the opt-out is kept")
 
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: stateFile.path)
         XCTAssertEqual(Storage(directory: harness.directory).loadState()?.deviceId, deviceId, "the stored state is untouched")
@@ -141,13 +168,20 @@ final class SDKAuditTests: XCTestCase {
         XCTAssertEqual(Backoff.rejectedEvents(body).map(\.index), [-1, -1, 2])
     }
 
-    /// SEC-7: every message link goes through one rule.
+    /// SEC-7: every message link goes through one rule; a scheme-less link reaches only deepLinkHandler.
     func testMessageLinksRefuseLocalAndScriptSchemes() throws {
-        for bad in ["file:///etc/hosts", "content://x/y", "javascript:alert(1)", "data:text/html,x", "about:blank", "blob:x", "/relative"] {
-            XCTAssertFalse(Herald.opensOutside(try XCTUnwrap(URL(string: bad))), bad)
+        for bad in ["file:///etc/hosts", "content://x/y", "javascript:alert(1)", "data:text/html,x", "about:blank", "blob:x"] {
+            let url = try XCTUnwrap(URL(string: bad))
+            XCTAssertTrue(Herald.isRefused(url), bad)
+            XCTAssertFalse(Herald.opensOutside(url), bad)
         }
+        let path = try XCTUnwrap(URL(string: "/plans/1"))
+        XCTAssertFalse(Herald.isRefused(path), "the app's deepLinkHandler may route it")
+        XCTAssertFalse(Herald.opensOutside(path), "the system never opens it")
         for good in ["https://example.com", "lumen://workout/1", "mailto:a@b.co"] {
-            XCTAssertTrue(Herald.opensOutside(try XCTUnwrap(URL(string: good))), good)
+            let url = try XCTUnwrap(URL(string: good))
+            XCTAssertFalse(Herald.isRefused(url), good)
+            XCTAssertTrue(Herald.opensOutside(url), good)
         }
     }
 }

@@ -178,11 +178,17 @@ struct Storage {
         FileManager.default.fileExists(atPath: stateURL.path) && (try? Data(contentsOf: stateURL)) == nil
     }
 
+    func markDisabled() {
+        if !isDisabledMarked, !FileManager.default.createFile(atPath: disabledMarkerURL.path, contents: Data()) {
+            Log.error("Could not save the opt-out marker")
+        }
+    }
+
     func saveState(_ state: PersistedState) {
         if state.enabled {
             try? FileManager.default.removeItem(at: disabledMarkerURL)
-        } else if !isDisabledMarked, !FileManager.default.createFile(atPath: disabledMarkerURL.path, contents: Data()) {
-            Log.error("Could not save the opt-out marker")
+        } else {
+            markDisabled()
         }
         do {
             try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)

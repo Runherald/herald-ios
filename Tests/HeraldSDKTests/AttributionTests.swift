@@ -161,13 +161,47 @@ final class AttributionTests: XCTestCase {
 
     /// SDK audit 2026-12-14 IOS-4: an install whose state predates attribution (an upgrade) is not a new install.
     func testExistingInstallFromBeforeAttributionNeverSends() async throws {
-        let old = harness.makeCore()  // an earlier SDK, or the app before it set adivoKey
-        await old.start()
-        await old.drain()
+        // State an earlier SDK wrote: no attribution fields at all.
+        Storage(directory: harness.directory).saveState(PersistedState(deviceId: "old-device"))
         await launch()
         await launch()
         XCTAssertTrue(harness.transport.attributionRequests.isEmpty)
         XCTAssertEqual(source.calls, 0)
+    }
+
+    /// Review of #379: a fresh install that is off at its first launch (consent not given yet) is still attributed.
+    func testFreshInstallDisabledAtFirstLaunchIsAttributedLater() async throws {
+        let first = harness.makeCore(configured)
+        await first.setEnabled(false)  // the consent pattern: off until the person agrees
+        await first.start()
+        await first.drain()
+        XCTAssertTrue(harness.transport.attributionRequests.isEmpty)
+        let second = harness.makeCore(configured)
+        await second.setEnabled(true)
+        await second.drain()
+        XCTAssertEqual(harness.transport.attributionRequests.count, 1)
+        await launch()
+        XCTAssertEqual(harness.transport.attributionRequests.count, 1)
+    }
+
+    /// Review of #379: wipeData() while the AdServices token is fetched sends nothing and keeps the install given up.
+    func testWipeDuringTheTokenFetchSendsNothing() async throws {
+        let gate = OSAllocatedUnfairLock(initialState: (entered: false, open: false))
+        harness.attributionToken = {
+            gate.withLock { $0.entered = true }
+            while !gate.withLock({ $0.open }) { try? await Task.sleep(nanoseconds: 1_000_000) }
+            return "tok"
+        }
+        let core = harness.makeCore(configured)
+        await core.start()
+        for _ in 0..<2000 where !gate.withLock({ $0.entered }) { try await Task.sleep(nanoseconds: 1_000_000) }
+        await core.wipeData()
+        await core.setEnabled(true)
+        gate.withLock { $0.open = true }
+        await core.drain()
+        XCTAssertTrue(harness.transport.attributionRequests.isEmpty)
+        let status = await core.state.attributionStatus
+        XCTAssertEqual(status, HeraldCore.attributionGaveUp)
     }
 
     /// SDK audit 2026-12-14 IOS-4: wipeData() then setEnabled(true) is the same install: no second attribution.

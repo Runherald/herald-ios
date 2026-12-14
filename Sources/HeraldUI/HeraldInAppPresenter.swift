@@ -226,7 +226,7 @@ struct OverlayHost: View {
         guard message.type == .slideup, let seconds = message.content.dismissAfterSeconds, seconds > 0,
             !UIAccessibility.isVoiceOverRunning
         else { return }
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        try? await Task.sleep(nanoseconds: UInt64(min(seconds, 86_400) * 1_000_000_000))  // a huge value would trap
         if !Task.isCancelled { actions.dismiss() }
     }
 }

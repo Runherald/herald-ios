@@ -43,9 +43,9 @@ public struct BannerView: View {
             onClick(banner)
             return
         }
-        guard let url = banner.url, Herald.opensOutside(url) else { return }
+        guard let url = banner.url, !Herald.isRefused(url) else { return }
         if Herald.shared.deepLinkHandler?(url) == true { return }
-        openURL(url)
+        if Herald.opensOutside(url) { openURL(url) }
     }
 }
 

@@ -117,8 +117,9 @@ open class HeraldStoryViewController: UIViewController, @preconcurrency UNNotifi
         extensionContext?.notificationActions = actions
     }
 
-    /// Content extensions have little memory: a page is decoded at the drawn width, never at full resolution.
-    private var maxPixelSize: Int { Int(max(view.bounds.width, 320) * traitCollection.displayScale) }
+    /// Content extensions have little memory: a page is decoded near the drawn size, never at full resolution. The cap is
+    /// on the long edge and the 3:2 box is aspect-filled, so twice the width keeps a portrait photo sharp.
+    private var maxPixelSize: Int { Int(2 * max(view.bounds.width, 320) * traitCollection.displayScale) }
 
     static func decode(_ file: URL, maxPixelSize: Int) -> UIImage? {
         let options: [CFString: Any] = [

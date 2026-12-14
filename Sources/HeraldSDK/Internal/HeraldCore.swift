@@ -84,6 +84,10 @@ actor HeraldCore {
     /// The server refused the app key: nothing is sent (and nothing dropped) until the next launch.
     private(set) var appKeyRejected = false
     private(set) var isForeground = false
+    /// In the background now: set by the launch state (`launchedInBackground`) and every move between foreground and
+    /// background in this process. Activity then never starts a session (`state.inBackground` is the last run's, kept
+    /// for the cold-start timeout).
+    private var inBackgroundNow: Bool
     /// Tooltips the presenter refused (their anchor isn't on screen): skipped so other pending messages can show, and
     /// offered again on `showNext()` (which `registerAnchor` calls) or the next activation.
     private(set) var waitingTooltipIds: Set<String> = []
@@ -117,6 +121,7 @@ actor HeraldCore {
         makeId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
         bundleId: String = Bundle.main.bundleIdentifier ?? "",
         registerForPush: @escaping @Sendable () async -> Void = PushRegistrar.register,
+        launchedInBackground: Bool = false,
         queueCap: Int = EventQueue.defaultCap,
         heraldIdMirror: OSAllocatedUnfairLock<String?> = OSAllocatedUnfairLock(initialState: nil),
         remoteVersion: OSAllocatedUnfairLock<String?> = OSAllocatedUnfairLock(initialState: nil),
@@ -130,6 +135,7 @@ actor HeraldCore {
         self.experiencesMirror = experiencesMirror
         self.bundleId = bundleId
         self.registerForPush = registerForPush
+        inBackgroundNow = launchedInBackground
         localConfiguration = configuration
         // The cached remote settings apply before anything is recorded; the launch fetch refreshes them.
         remote = storage.loadRemoteConfig(appKey: configuration.appKey)
@@ -151,8 +157,11 @@ actor HeraldCore {
         isFreshInstall = loaded == nil && !unreadable
         state = loaded ?? PersistedState(deviceId: UUID().uuidString.lowercased())
         if storage.isDisabledMarked { state.enabled = false }
-        // Attribution is for fresh installs: state from before it (or from an app that set adivoKey later) never sends.
-        if loaded != nil, state.attributionStatus == nil, state.attributionFirstAttemptAt == nil {
+        // Attribution is for fresh installs: a fresh install starts its 7-day window now, even while disabled, so state
+        // without it is from before attribution (or before the app set adivoKey) and never sends.
+        if loaded == nil {
+            state.attributionFirstAttemptAt = now()
+        } else if state.attributionStatus == nil, state.attributionFirstAttemptAt == nil {
             state.attributionStatus = HeraldCore.attributionGaveUp
         }
         queue = EventQueue(fileURL: storage.queueURL, cap: queueCap)
@@ -751,7 +760,7 @@ actor HeraldCore {
     /// token, push dismissal or geofence crossing after a background launch) it only continues an unexpired session:
     /// activity the person never saw starts no session and no message sync.
     private func record(_ type: String, _ fields: [String: HeraldValue]) {
-        ensureSession(start: isForeground || !state.inBackground)
+        ensureSession(start: !inBackgroundNow)
         enqueue(type, fields)
     }
 
@@ -841,6 +850,7 @@ actor HeraldCore {
     /// `lifecycle` false (re-enabled while in the foreground) sends none.
     func appDidBecomeActive(lifecycle: Bool = true) {
         isForeground = true
+        inBackgroundNow = false
         if configFetchedAt.map({ now().timeIntervalSince($0) >= Self.configFetchInterval }) ?? true { fetchConfig() }
         let opened = appOpenPending
         appOpenPending = false
@@ -867,6 +877,7 @@ actor HeraldCore {
     /// hold its background-task assertion until the upload really finishes, without blocking recording.
     func appDidEnterBackground() -> Task<Void, Never> {
         isForeground = false
+        inBackgroundNow = true
         // Persisted: a cold start after a kill in the background decides continuation with the background timeout.
         state.inBackground = true
         persist()
@@ -906,7 +917,10 @@ actor HeraldCore {
         persist()
         publishCards()
         if enabled {
-            if !wasEnabled { restorePushIfAuthorized() }
+            if !wasEnabled {
+                restorePushIfAuthorized()
+                sendAttribution()  // a fresh install that was off at launch (consent not given yet)
+            }
             if isForeground { appDidBecomeActive(lifecycle: false) }
         } else {
             flushTimer?.cancel()
@@ -985,8 +999,13 @@ actor HeraldCore {
         publishCards()
     }
 
+    /// While state is unreadable only the opt-out is kept (its marker file can be written before the first unlock).
     private func persist() {
-        if !stateUnreadable { storage.saveState(state) }
+        if !stateUnreadable {
+            storage.saveState(state)
+        } else if !state.enabled {
+            storage.markDisabled()
+        }
     }
 
     /// A new person (sign-out, another user) has no User ID until their first accepted batch.
@@ -1051,7 +1070,7 @@ actor HeraldCore {
     /// dropped. Events queued later don't count. Waits in a child task, so the actor keeps taking calls.
     func confirmFlush(_ done: @escaping @Sendable (Bool) -> Void) {
         // Disabled, calls aren't recorded, so an empty queue proves nothing.
-        guard state.enabled, !appKeyRejected else { return done(false) }
+        guard state.enabled, !appKeyRejected, !stateUnreadable else { return done(false) }
         let ids = Set(queue.entries.map(\.id))
         guard !ids.isEmpty else { return done(true) }
         confirmations += 1
@@ -1404,6 +1423,8 @@ actor HeraldCore {
 
     private func postAttribution(key: String, url: URL, resend: Bool) async {
         guard state.enabled else { return }
+        // A wipeData() during the awaits below must neither send the new device id nor overwrite its status.
+        let deviceId = state.deviceId
         // No token still starts the 7-day window, so a simulator or non-Apple-Ads install stops asking.
         if state.attributionFirstAttemptAt == nil {
             state.attributionFirstAttemptAt = now()
@@ -1411,8 +1432,7 @@ actor HeraldCore {
         }
         guard let token = await attributionToken() else { return }
         let appVersion = Validation.truncated(await deviceInfo.current().appVersion, 32) // Adivo caps appVersion at 32
-        guard state.enabled else { return }
-        let deviceId = state.deviceId
+        guard state.enabled, state.deviceId == deviceId else { return }
         let userId = state.userId
         let consent = trackingConsent
         var body: [String: HeraldValue] = [

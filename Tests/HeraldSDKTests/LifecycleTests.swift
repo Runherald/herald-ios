@@ -205,7 +205,6 @@ final class LifecycleTests: XCTestCase {
 
         harness.clock.advance(31 * 60)
         core = harness.makeCore()
-        await core.appDidBecomeActive()  // a foreground launch: a background one starts no session (SDK audit IOS-2)
         await core.track("c", properties: [:])
         let events = try await sentEvents(harness, core)
         XCTAssertEqual(names(events), ["session_start", "a", "b", "session_end", "session_start", "c"])

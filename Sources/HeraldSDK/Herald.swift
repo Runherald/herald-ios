@@ -85,11 +85,23 @@ public final class Herald: Sendable {
         startedWith.withLock { $0 = configuration }
         let bridge = bridge
         let stream = stream
+        // Read now, on the main thread where configure runs: calls queued right after it must know whether this is a
+        // background launch (no sessions) and whether the SDK's files can be read yet (not before the first unlock).
+        #if canImport(UIKit) && !os(watchOS)
+        let (launchedInBackground, protectedData) = Thread.isMainThread
+            ? MainActor.assumeIsolated { (UIApplication.shared.applicationState == .background, UIApplication.shared.isProtectedDataAvailable) }
+            : (false, true)
+        #else
+        let (launchedInBackground, protectedData) = (false, true)
+        #endif
         Task.detached(priority: .utility) {
+            // Calls wait in the stream until the state can be read, so none is lost or applied to a phantom state.
+            let storage = storage()
+            if !protectedData, storage.isStateUnreadable { await Self.protectedDataAvailable() }
             let core = HeraldCore(
-                configuration: configuration, storage: storage(), transport: transport, deviceInfo: deviceInfo,
-                output: bridge, heraldIdMirror: self.heraldIdState, remoteVersion: self.remoteVersion,
-                experiencesMirror: self.experiences
+                configuration: configuration, storage: storage, transport: transport, deviceInfo: deviceInfo,
+                output: bridge, launchedInBackground: launchedInBackground, heraldIdMirror: self.heraldIdState,
+                remoteVersion: self.remoteVersion, experiencesMirror: self.experiences
             )
             let loaded = await core.state.enabled
             self.enabledState.withLock { if $0 == nil { $0 = loaded } }
@@ -104,6 +116,15 @@ public final class Herald: Sendable {
         Task { @MainActor in LifecycleObserver.install(self) }
         #else
         send { core in core.appDidBecomeActive() }
+        #endif
+    }
+
+    /// Returns once protected data (the SDK's files) is readable: after the first unlock since a reboot.
+    private static func protectedDataAvailable() async {
+        #if canImport(UIKit) && !os(watchOS)
+        let available = NotificationCenter.default.notifications(named: UIApplication.protectedDataDidBecomeAvailableNotification)
+        if await MainActor.run(body: { UIApplication.shared.isProtectedDataAvailable }) { return }
+        for await _ in available { return }
         #endif
     }
 
@@ -618,11 +639,10 @@ public final class Herald: Sendable {
     }
 
     @MainActor func openDeepLink(_ url: URL, source: String) {
-        guard Self.opensOutside(url) else {
-            return Log.warning("Refused to open a \(url.scheme ?? "scheme-less") link from a message")
-        }
+        guard !Self.isRefused(url) else { return }
         send { core in core.deepLinkOpened(url, source: source) }
         if bridge.deepLinkHandler?(url) == true { return }
+        guard Self.opensOutside(url) else { return }
         #if canImport(UIKit) && !os(watchOS)
         UIApplication.shared.open(url)
         #endif
@@ -630,11 +650,24 @@ public final class Herald: Sendable {
 }
 
 extension Herald {
-    /// The one rule for every link a message opens (push taps, buttons, cards, banners, screens, HTML): never a file,
-    /// content, javascript, data, about or blob URL, or one without a scheme, whoever handles it.
+    /// The one rule for every link a message opens (push taps, buttons, cards, banners, screens, HTML): a file, content,
+    /// javascript, data, about or blob URL is never opened, not even by `deepLinkHandler`. Logs why.
+    static let refusedSchemes: Set<String> = ["file", "content", "javascript", "data", "about", "blob"]
+
+    package static func isRefused(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), refusedSchemes.contains(scheme) else { return false }
+        Log.warning("Refused to open a \(scheme): link")
+        return true
+    }
+
+    /// What the system may open: a link with a scheme that isn't refused. A scheme-less link (`/plans/1`) goes only to
+    /// `deepLinkHandler`, never to the system.
     package static func opensOutside(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased() else { return false }
-        return !["file", "content", "javascript", "data", "about", "blob"].contains(scheme)
+        guard let scheme = url.scheme?.lowercased() else {
+            Log.warning("A link without a scheme needs deepLinkHandler; not opened")
+            return false
+        }
+        return !refusedSchemes.contains(scheme)
     }
 }
 
