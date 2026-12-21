@@ -41,6 +41,30 @@ final class CrashReportsTests: XCTestCase {
         XCTAssertFalse((sent[0]["appBinaryName"]?.stringValue ?? "").isEmpty)
     }
 
+    /// MetricKit nests object → subFrames array → object per stack frame; a recursion crash reports thousands of frames.
+    func testADeepCallStackIsStoredAndSentWithoutOverflowingTheStack() async throws {
+        // Built and freed on the main thread's big stack, as MetricKit's delivery thread decodes it in the app.
+        let deep = await MainActor.run {
+            var frame: HeraldValue = ["address": 1, "binaryName": "App"]
+            for i in 0..<3_000 { frame = ["address": .number(Double(i)), "binaryName": "App", "subFrames": [frame]] }
+            return DiagnosticReport(
+                kind: "crash", payload: ["callStackTree": ["callStacks": [["callStackRootFrames": [frame]]]]], build: nil,
+                osVersion: nil, deviceModel: nil
+            )
+        }
+        let harness = CoreHarness()
+        let core = harness.makeCore { $0.crashReports = true }
+        await core.recordDiagnostics([deep])
+        await core.drain()
+        let sent = try items(XCTUnwrap(harness.transport.diagnosticsRequests.first))
+        var depth = 0
+        var node = sent[0]["payload"]?.objectValue?["callStackTree"]?.objectValue?["callStacks"]?.arrayValue?.first?
+            .objectValue?["callStackRootFrames"]?.arrayValue?.first
+        XCTAssertEqual(node?.objectValue?["address"], 2_999, "the top frame is kept")
+        while let next = node?.objectValue?["subFrames"]?.arrayValue?.first { node = next; depth += 1 }
+        XCTAssertEqual(depth, 29, "deep callers are cut: the top 30 frames are kept")
+    }
+
     func testMissingMetadataFallsBackToTheDevice() async throws {
         let harness = CoreHarness()
         let core = harness.makeCore { $0.crashReports = true }

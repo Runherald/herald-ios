@@ -12,6 +12,15 @@ struct DiagnosticReport: Sendable, Equatable {
     var osVersion: String?
     var deviceModel: String?
 
+    /// Cuts the payload to `CrashReports.maxDepth` here, on MetricKit's thread, so a deep tree never reaches a task.
+    init(kind: String, payload: [String: HeraldValue], build: String?, osVersion: String?, deviceModel: String?) {
+        self.kind = kind
+        self.payload = payload.mapValues { $0.capped(depth: CrashReports.maxDepth - 1) }
+        self.build = build
+        self.osVersion = osVersion
+        self.deviceModel = deviceModel
+    }
+
     /// The `POST /api/v1/sdk/diagnostics` item: no user or device id. Missing metadata comes from the current device.
     func item(device: DeviceInfo, appBinaryName: String?) -> HeraldValue {
         // The server takes 1–100 characters per field.
@@ -38,6 +47,10 @@ final class CrashReports: Sendable {
     static let maxItems = 20
     static let maxBytes = 256 * 1024
     static let maxPending = 50
+    /// MetricKit nests three levels per stack frame, and Codable encoding and freeing recurse per level on a 512 KB
+    /// task stack: a deep report overflowed it while being saved (debug builds overflow below 150 levels). 64 keeps
+    /// the top 30 frames.
+    static let maxDepth = 64
 
     private struct Pending: Codable {
         var id: String
@@ -140,6 +153,17 @@ final class CrashReports: Sendable {
         #if os(iOS)
         MetricKitSubscriber.install(herald)
         #endif
+    }
+}
+
+extension HeraldValue {
+    /// Arrays and objects nested deeper than `depth` become empty.
+    func capped(depth: Int) -> HeraldValue {
+        switch self {
+        case .array(let values): .array(depth > 0 ? values.map { $0.capped(depth: depth - 1) } : [])
+        case .object(let values): .object(depth > 0 ? values.mapValues { $0.capped(depth: depth - 1) } : [:])
+        default: self
+        }
     }
 }
 
