@@ -65,7 +65,12 @@ final class FakeTransport: HeraldTransport {
     var messageRequests: [URLRequest] { requests.filter { $0.url?.path.hasSuffix("/sdk/messages") == true } }
 
     func setBatchDelay(milliseconds: UInt64) { state.withLock { $0.batchDelayNanoseconds = milliseconds * 1_000_000 } }
-    func enqueueBatch(_ response: FakeResponse) { state.withLock { $0.batchResponses.append(.success(response)) } }
+    /// A 2xx without a body gets the server's: only Herald's own answer counts as accepted.
+    func enqueueBatch(_ response: FakeResponse) {
+        var response = response
+        if (200..<300).contains(response.status), response.body.isEmpty { response.body = Data(#"{"data":{}}"#.utf8) }
+        state.withLock { [response] in $0.batchResponses.append(.success(response)) }
+    }
     func enqueueBatchError(_ error: URLError) { state.withLock { $0.batchResponses.append(.failure(error)) } }
     func enqueueMessages(_ response: FakeResponse) { state.withLock { $0.messageResponses.append(response) } }
     var preferenceRequests: [URLRequest] { requests.filter { $0.url?.path.hasSuffix("/sdk/preferences") == true } }

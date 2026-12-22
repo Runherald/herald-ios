@@ -73,10 +73,10 @@ final class CrashReports: Sendable {
         self.request = request
     }
 
-    /// Keeps at most the newest 50.
+    /// Keeps at most the newest 50, and none too large to send.
     func add(_ items: [HeraldValue]) {
         lock.withLock { _ in
-            let pending = load() + items.map { Pending(id: UUID().uuidString, item: $0) }
+            let pending = load() + items.map { Pending(id: UUID().uuidString, item: $0) }.filter { encode([$0]).count <= Self.maxBytes }
             save(Array(pending.suffix(Self.maxPending)))
         }
     }

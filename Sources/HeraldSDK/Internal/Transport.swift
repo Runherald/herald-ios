@@ -25,10 +25,10 @@ struct URLSessionTransport: HeraldTransport {
 /// How a batch response is handled.
 enum BatchOutcome: Equatable {
     case accepted
-    /// Retrying will not help (400, 401, 413, other 4xx): drop the batch. Except a 401: a refused app key
+    /// Herald refused the batch itself (400, 401, 413, 422): drop it. Except a 401: a refused app key
     /// stops sending until the next launch, and an identified batch waits for `setUserToken`.
     case rejected(status: Int)
-    /// 408, 429, 5xx or a network error: keep the batch and retry after `delay` seconds.
+    /// Anything else (408, 429, 5xx, a network error, a Wi-Fi sign-in page, a proxy's 403 or 404): keep the batch and retry after `delay` seconds.
     case retry(delay: TimeInterval)
 }
 
@@ -67,6 +67,11 @@ enum Backoff {
         (try? JSONDecoder().decode(HeraldValue.self, from: body))?.objectValue?["error"]?.stringValue == "Invalid app key"
     }
 
+    /// Whether a 2xx body is Herald's (`{"data":{…}}`).
+    static func isHeraldAnswer(_ body: Data) -> Bool {
+        (try? JSONDecoder().decode(HeraldValue.self, from: body))?.objectValue?["data"]?.objectValue != nil
+    }
+
     /// The `rejected` entries of an accepted batch's response: each event's position in the batch and a log line.
     /// The server kept the rest of the batch, and a rejected event is never retried.
     static func rejectedEvents(_ body: Data) -> [(index: Int, line: String)] {
@@ -83,13 +88,14 @@ enum Backoff {
         -> BatchOutcome
     {
         switch status {
-        case 200..<300:
+        // Herald's answer, not a sign-in page's 200: only that takes the events off the queue.
+        case 200..<300 where isHeraldAnswer(body):
             return .accepted
-        case 408, 429, 500...599:
+        case 400, 401, 413, 422:
+            return .rejected(status: status)
+        default:
             let backoff = delay(attempt: attempt, random: random)
             return .retry(delay: retryAfter(response, body: body, now: now) ?? backoff)
-        default:
-            return .rejected(status: status)
         }
     }
 }

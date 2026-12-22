@@ -150,7 +150,7 @@ final class QueueAndFlushTests: XCTestCase {
     }
 
     func testRejectedBatchesAreDropped() async throws {
-        for status in [400, 401, 413] {
+        for status in [400, 401, 413, 422] {
             let harness = CoreHarness()
             let core = harness.makeCore()
             await core.track("a", properties: [:])
@@ -162,6 +162,23 @@ final class QueueAndFlushTests: XCTestCase {
             let v8 = await core.nextAttemptAt
             XCTAssertNil(v8, "HTTP \(status) does not back off")
             XCTAssertEqual(harness.transport.batchRequests.count, 1)
+        }
+    }
+
+    /// Audit 2026-12-22: a Wi-Fi sign-in page (200 with HTML) or a proxy's 403 emptied the queue.
+    func testKeepsTheBatchWhenTheAnswerIsNotHeralds() async throws {
+        for (status, body) in [(200, "<html>Sign in</html>"), (403, "x"), (404, "x")] {
+            let harness = CoreHarness()
+            let core = harness.makeCore()
+            await core.track("a", properties: [:])
+            await core.drain()
+            let before = await core.queuedCount
+            harness.transport.enqueueBatch(FakeResponse(status: status, body: Data(body.utf8)))
+            await core.flushNow()
+            let queued = await core.queuedCount
+            XCTAssertEqual(queued, before, "HTTP \(status) keeps the batch")
+            let next = await core.nextAttemptAt
+            XCTAssertNotNil(next, "HTTP \(status) backs off")
         }
     }
 
