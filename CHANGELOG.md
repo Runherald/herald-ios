@@ -2,12 +2,14 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
-## Unreleased
+## 0.8.1
 
 ### Fixed
 
 - Events are no longer lost to an answer that isn't Herald's: a Wi-Fi sign-in page (a 200 with HTML) or a proxy's 403 or 404 keeps the batch and retries. Only a 400, 401, 413 or 422 drops it.
 - A crash report too large to send isn't kept on disk.
+- An HTML in-app message whose page fails to load, or whose web process ends, closes without being logged as dismissed.
+- The SDK no longer overflows the stack while saving a crash report with a very deep call stack.
 
 ## 0.8.0
 

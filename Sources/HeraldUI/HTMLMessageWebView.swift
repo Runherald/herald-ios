@@ -8,7 +8,7 @@ import WebKit
 /// base URL, so it cannot read files; it gets a non-persistent data store. A link the user taps is
 /// logged as a click and handed to `Herald.shared.openDeepLink` (the app or the system opens it,
 /// outside the message), and the message closes. Other navigations (redirects, scripts) are blocked.
-/// If the page fails to load or its web process ends, the message is dismissed.
+/// If the page fails to load or its web process ends, the message closes without logging a dismissal.
 struct HTMLMessageWebView: UIViewRepresentable {
     let html: String
     let background: Color
@@ -118,17 +118,17 @@ struct HTMLMessageWebView: UIViewRepresentable {
             return nil
         }
 
-        // A blank or crashed page must never trap the user behind the overlay.
+        // A blank or crashed page must never trap the user behind the overlay. The person closed nothing: no dismissal.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            actions.dismiss()
+            actions.close()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            actions.dismiss()
+            actions.close()
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            actions.dismiss()
+            actions.close()
         }
     }
 }
