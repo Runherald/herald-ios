@@ -69,6 +69,8 @@ actor HeraldCore {
     static let bannerSyncInterval: TimeInterval = 30 * 60
     /// Id of the in-app message on screen (or being offered), so a stale `onClose` cannot free the slot.
     private(set) var showingId: String?
+    /// The Live Activity token `wipeData()` deleted, in memory only.
+    private var wipedLiveActivityToken: String?
 
     private var currentFlush: Task<Void, Never>?
     /// While any `confirmFlush` waits: ids of events the server accepted. Success is tracked, not failure, so
@@ -260,7 +262,6 @@ actor HeraldCore {
     // MARK: - Identity
 
     func identify(userId: String, traits: [String: HeraldValue]) {
-        guard state.enabled else { return }
         if rejected("identify", Validation.length("userId", userId, max: Validation.maxUserId)
             ?? Validation.attributes("traits", traits)) { return }
         let previous = state.userId
@@ -270,6 +271,8 @@ actor HeraldCore {
         state.userId = userId
         engine.lastShown = state.lastShown[userId] ?? [:]
         persist()
+        // Stored even while disabled, as the user token is: turned on again, nothing is recorded for the previous user.
+        guard state.enabled else { return }
         record("identify", ["userId": .string(userId), "traits": .object(traits)])
         if previous == nil {
             // Same session, now identified: fetch this user's messages.
@@ -388,12 +391,12 @@ actor HeraldCore {
         guard state.enabled else { return }
         let code = currency.uppercased()
         var problem = Validation.length("productId", productId, max: Validation.maxName)
-        // The server's limits (rust/herald-api domain/sdk.rs): A-Z currency, |price| <= 1,000,000, quantity 1-10,000.
+        // The server's limits (rust/herald-api domain/sdk.rs): A-Z currency, |price| <= 1,000,000,000, quantity 1-10,000.
         if code.range(of: "^[A-Z]{3}$", options: .regularExpression) == nil {
             problem = problem ?? "currency must be a 3-letter ISO 4217 code"
         }
         if quantity <= 0 || quantity > 10_000 { problem = problem ?? "quantity must be 1 to 10,000" }
-        if !price.isFinite || abs(price) > 1_000_000 { problem = problem ?? "price must be finite and at most 1,000,000" }
+        if !price.isFinite || abs(price) > 1e9 { problem = problem ?? "price must be finite and at most 1,000,000,000" }
         if rejected("trackPurchase", problem ?? Validation.properties("properties", properties)) { return }
         record("purchase", [
             "productId": .string(productId), "price": .number(price), "currency": .string(code),
@@ -902,6 +905,7 @@ actor HeraldCore {
         let wasEnabled = state.enabled
         if !enabled { sendPushUnsubscribe() }
         state.enabled = enabled
+        if enabled { state.liveActivityToken = state.liveActivityToken ?? wipedLiveActivityToken }
         persist()
         publishCards()
         if enabled {
@@ -971,6 +975,8 @@ actor HeraldCore {
         crashReports?.wipe()
         storage.wipe()
         intervalRetry?.cancel()
+        // iOS gives it out once per launch: kept in memory so `setEnabled(true)` can send it again.
+        wipedLiveActivityToken = state.liveActivityToken ?? wipedLiveActivityToken
         state = PersistedState(deviceId: UUID().uuidString.lowercased())
         heraldIdMirror.withLock { $0 = nil }
         experiencesMirror.withLock { $0 = [:] }
@@ -979,6 +985,7 @@ actor HeraldCore {
         cards = []
         banners = []
         engine = InAppEngine(minimumInterval: configuration.inAppMinimumInterval)
+        if showingId != nil { spawn { core in await core.output.dismissCurrent() } }
         showingId = nil
         failureCount = 0
         nextAttemptAt = nil

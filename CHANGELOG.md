@@ -2,6 +2,14 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## 0.8.2
+
+### Fixed
+
+- `trackPurchase` accepts a price up to 1,000,000,000 (either sign), so prices in currencies such as VND and IDR are no longer refused.
+- `identify` called while the SDK is off is kept, so turning it on again never records events for the previous person. Only the user ID is kept: call `identify` again with the traits after turning it on.
+- `wipeData()` takes down an in-app message that is showing, and `setEnabled(true)` after it sends the Live Activity token again.
+
 ## 0.8.1
 
 ### Fixed

@@ -120,15 +120,30 @@ final class SDKAuditTests: XCTestCase {
         let core = harness.makeCore()
         await core.identify(userId: "u1", traits: ["computed_ltv": 1])
         await core.setAttributes(["computed_x": 1])
-        await core.trackPurchase(productId: "p", price: 2_000_000, currency: "USD", quantity: 1, properties: [:])
+        await core.trackPurchase(productId: "p", price: 2_000_000_000, currency: "USD", quantity: 1, properties: [:])
         await core.trackPurchase(productId: "p", price: 1, currency: "USD", quantity: 20_000, properties: [:])
         await core.trackPurchase(productId: "p", price: 1, currency: "ÉUR", quantity: 1, properties: [:])
-        await core.trackPurchase(productId: "p", price: -1_000_000, currency: "usd", quantity: 10_000, properties: [:])
+        await core.trackPurchase(productId: "p", price: -25_000_000, currency: "vnd", quantity: 10_000, properties: [:])
         await core.drain()
         await core.flushNow()
         let sent = try events(harness)
         XCTAssertEqual(sent.compactMap { $0["type"]?.stringValue }, ["session_start", "purchase"])
-        XCTAssertEqual(sent.last?["currency"], "USD")
+        XCTAssertEqual(sent.last?["currency"], "VND")
+    }
+
+    /// Audit 2026-12-23: identify() while off was dropped, so turning the SDK on recorded the next events for the previous person.
+    func testIdentifyWhileOffSwitchesThePerson() async throws {
+        let harness = CoreHarness()
+        let core = harness.makeCore()
+        await core.identify(userId: "a", traits: [:])
+        await core.setEnabled(false)
+        await core.identify(userId: "b", traits: [:])
+        await core.setEnabled(true)
+        await core.track("after", properties: [:], schemaVersion: nil)
+        await core.drain()
+        await core.flushNow()
+        let last = try XCTUnwrap(harness.transport.batchBodies().last?.objectValue)
+        XCTAssertEqual(last["userId"], "b")
     }
 
     /// IOS-15: a bad `rejected` index never traps.

@@ -15,7 +15,7 @@ import UserNotifications
 /// the host app: invalid input is logged and skipped.
 public final class Herald: Sendable {
     public static let shared = Herald()
-    public static let sdkVersion = "0.8.1"
+    public static let sdkVersion = "0.8.2"
     /// Calls kept before `configure` runs; newer ones are dropped. After it, every call waits for the core (as on Android).
     static let maxBufferedCalls = 1_000
 

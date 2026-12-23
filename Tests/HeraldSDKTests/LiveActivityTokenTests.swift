@@ -50,4 +50,18 @@ final class LiveActivityTokenTests: XCTestCase {
         await core.flushNow()
         XCTAssertEqual(try liveActivityTokens(harness).count, 2)
     }
+
+    /// Audit 2026-12-23: iOS gives the token out once per launch, so wiping it lost Live Activities until the next one.
+    func testResentWhenTurnedOnAgainAfterAWipe() async throws {
+        let harness = CoreHarness()
+        let core = harness.makeCore()
+        await core.setLiveActivityToken(hex: "abcd")
+        await core.wipeData()
+        let stored = await core.state.liveActivityToken
+        XCTAssertNil(stored)
+        await core.setEnabled(true)
+        await core.drain()
+        await core.flushNow()
+        XCTAssertEqual(try liveActivityTokens(harness).last?["token"], "abcd")
+    }
 }
