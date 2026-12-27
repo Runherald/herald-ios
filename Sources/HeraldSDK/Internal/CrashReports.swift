@@ -12,15 +12,6 @@ struct DiagnosticReport: Sendable, Equatable {
     var osVersion: String?
     var deviceModel: String?
 
-    /// Cuts the payload to `CrashReports.maxDepth` here, on MetricKit's thread, so a deep tree never reaches a task.
-    init(kind: String, payload: [String: HeraldValue], build: String?, osVersion: String?, deviceModel: String?) {
-        self.kind = kind
-        self.payload = payload.mapValues { $0.capped(depth: CrashReports.maxDepth - 1) }
-        self.build = build
-        self.osVersion = osVersion
-        self.deviceModel = deviceModel
-    }
-
     /// The `POST /api/v1/sdk/diagnostics` item: no user or device id. Missing metadata comes from the current device.
     func item(device: DeviceInfo, appBinaryName: String?) -> HeraldValue {
         // The server takes 1–100 characters per field.
@@ -47,9 +38,8 @@ final class CrashReports: Sendable {
     static let maxItems = 20
     static let maxBytes = 256 * 1024
     static let maxPending = 50
-    /// MetricKit nests three levels per stack frame, and Codable encoding and freeing recurse per level on a 512 KB
-    /// task stack: a deep report overflowed it while being saved (debug builds overflow below 150 levels). 64 keeps
-    /// the top 30 frames.
+    /// MetricKit nests levels per stack frame, and Codable decoding, encoding and freeing recurse per level on a
+    /// 512 KB stack: a deep report overflowed it (debug builds overflow below 150 levels). 64 keeps the top 30 frames.
     static let maxDepth = 64
 
     private struct Pending: Codable {
@@ -126,6 +116,39 @@ final class CrashReports: Sendable {
         }
     }
 
+    /// A diagnostic's JSON as a report payload. Arrays and objects nested deeper than `maxDepth` are emptied in the
+    /// raw bytes, before decoding, because decoding a deep tree is itself what overflows the stack.
+    static func payload(json: Data) -> [String: HeraldValue]? {
+        var cut = Data()
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for byte in json {
+            var level = depth
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                }
+            } else {
+                switch byte {
+                case UInt8(ascii: "\""): inString = true
+                case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+                // A bracket belongs to the level around it, so an emptied value keeps both of its brackets.
+                case UInt8(ascii: "}"), UInt8(ascii: "]"):
+                    depth -= 1
+                    level = depth
+                default: break
+                }
+            }
+            if level <= maxDepth { cut.append(byte) }
+        }
+        return (try? JSONDecoder().decode(HeraldValue.self, from: cut))?.objectValue
+    }
+
     private func encode(_ chunk: [Pending]) -> Data {
         let body: HeraldValue = ["items": .array(chunk.map(\.item))]
         return (try? JSONEncoder().encode(body)) ?? Data()
@@ -156,17 +179,6 @@ final class CrashReports: Sendable {
     }
 }
 
-extension HeraldValue {
-    /// Arrays and objects nested deeper than `depth` become empty.
-    func capped(depth: Int) -> HeraldValue {
-        switch self {
-        case .array(let values): .array(depth > 0 ? values.map { $0.capped(depth: depth - 1) } : [])
-        case .object(let values): .object(depth > 0 ? values.mapValues { $0.capped(depth: depth - 1) } : [:])
-        default: self
-        }
-    }
-}
-
 #if os(iOS)
 private final class MetricKitSubscriber: NSObject, MXMetricManagerSubscriber, Sendable {
     private static let installed = OSAllocatedUnfairLock<MetricKitSubscriber?>(initialState: nil)
@@ -191,8 +203,7 @@ private final class MetricKitSubscriber: NSObject, MXMetricManagerSubscriber, Se
     }
 
     private static func report(_ kind: String, _ diagnostic: MXDiagnostic) -> DiagnosticReport? {
-        guard let payload = (try? JSONDecoder().decode(HeraldValue.self, from: diagnostic.jsonRepresentation()))?.objectValue
-        else { return nil }
+        guard let payload = CrashReports.payload(json: diagnostic.jsonRepresentation()) else { return nil }
         let meta = diagnostic.metaData
         return DiagnosticReport(
             kind: kind, payload: payload, build: meta.applicationBuildVersion, osVersion: meta.osVersion,

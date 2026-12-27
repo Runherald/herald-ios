@@ -2,6 +2,12 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## 0.8.3
+
+### Fixed
+
+- With `crashReports` on, a crash or hang report with a call stack about 200 frames deep or more no longer crashes the app while it is read, and one too deep to read is no longer lost. The top 30 frames are sent.
+
 ## 0.8.2
 
 ### Fixed
